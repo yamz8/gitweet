@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Gitweet
+Comment=See what you did on GitHub and write the post about it
+Comment[da]=Se hvad du har lavet på GitHub, og skriv opslaget om det
+Exec=gitweet
+Icon=gitweet
+Terminal=false
+Categories=Development;
+Keywords=github;git;twitter;x;post;tweet;
+StartupWMClass=gitweet

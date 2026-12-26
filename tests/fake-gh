@@ -1,0 +1,91 @@
+#!/usr/bin/python3
+# Stands in for gh in the tests and in screenshots: a made-up developer's
+# year, so no real account is ever read or shown. FAKE_GH_LOG collects each
+# call's arguments, and FAKE_GH_FAIL makes every call fail with its text.
+import datetime
+import json
+import os
+import random
+import sys
+
+args = sys.argv[1:]
+if log := os.environ.get("FAKE_GH_LOG"):
+    with open(log, "a") as f:
+        f.write(json.dumps(args) + "\n")
+if message := os.environ.get("FAKE_GH_FAIL"):
+    sys.exit(message)
+
+today = datetime.date.today()
+
+
+def at(days, hour):
+    return (today - datetime.timedelta(days=days)).isoformat() + f"T{hour:02}:00:00Z"
+
+
+def repo(name, private=False):
+    return {"nameWithOwner": "ada-example/" + name, "isPrivate": private, "description": "A tide clock for the desktop",
+            "url": "https://github.com/ada-example/" + name}
+
+
+if "search/commits" in args:
+    query = next(a for a in args if a.startswith("q="))
+    commits = [
+        (0, 11, "tidepool", "feat(ui): draw the moon phase beside the tide curve (#41)"),
+        (0, 10, "tidepool", "Cache harbour data so the clock opens offline"),
+        (1, 15, "tidepool", "fix: read harbours that report in feet"),
+        (1, 9, "lantern", "Dim the lamp slowly instead of all at once"),
+        (2, 14, "tidepool", "chore: bump dependencies"),
+        (3, 16, "lantern", "Remember the last colour between restarts"),
+        (4, 10, "lantern", "Merge branch 'main' into sunrise"),
+        (0, 9, "secret-plans", "Sketch the pricing page"),
+    ]
+    since = datetime.date.fromisoformat(query.split("author-date:")[1][:10])
+    until = datetime.date.fromisoformat(query.split("..")[1][:10])
+    items = []
+    for i, (days, hour, name, message) in enumerate(commits):
+        private = name == "secret-plans"
+        day = today - datetime.timedelta(days=days)
+        if (private and "is:public" in query) or not since <= day <= until:
+            continue
+        items.append({"sha": f"{i:040}", "html_url": f"https://github.com/ada-example/{name}/commit/{i:040}",
+                      "commit": {"message": message, "author": {"date": at(days, hour).replace("Z", ".000Z")}},
+                      "parents": [{}, {}] if message.startswith("Merge") else [{}],
+                      "repository": {"full_name": "ada-example/" + name, "private": private,
+                                     "html_url": "https://github.com/ada-example/" + name}})
+    print(json.dumps({"total_count": len(items), "items": items}))
+elif any(a.startswith("from=") for a in args):
+    since = next(a for a in args if a.startswith("from="))[5:]
+    old = since < at(3, 0)
+    pulls = [{"pullRequest": {"title": "Show sunrise and sunset on the dial", "merged": True, "createdAt": at(2, 12),
+                              "url": "https://github.com/ada-example/lantern/pull/7", "repository": repo("lantern")}}]
+    print(json.dumps({"data": {"viewer": {
+        "contributionsCollection": {
+            "pullRequestContributions": {"nodes": pulls if old else []},
+            "issueContributions": {"nodes": []},
+            "repositoryContributions": {"nodes": []}},
+        "repositories": {"nodes": [{**repo("tidepool"), "releases": {"nodes": [
+            {"name": "Tidepool 1.2", "tagName": "v1.2", "isDraft": False, "publishedAt": at(1, 12),
+             "url": "https://github.com/ada-example/tidepool/releases/tag/v1.2"},
+            {"name": "", "tagName": "v0.1", "isDraft": False, "publishedAt": at(300, 12),
+             "url": "https://github.com/ada-example/tidepool/releases/tag/v0.1"}]}}]}}}}))
+else:
+    dice = random.Random(7)
+    start = today - datetime.timedelta(days=364)
+    start -= datetime.timedelta(days=(start.weekday() + 1) % 7)
+    levels = ["NONE", "FIRST_QUARTILE", "SECOND_QUARTILE", "THIRD_QUARTILE", "FOURTH_QUARTILE"]
+    weeks, day, total = [], start, 0
+    while day <= today:
+        week = []
+        for _ in range(7):
+            if day > today:
+                break
+            recent = (today - day).days < 12
+            count = 0 if dice.random() < 0.3 and not recent else dice.randint(1, 16)
+            total += count
+            week.append({"date": day.isoformat(), "contributionCount": count,
+                         "contributionLevel": levels[0 if not count else min(4, 1 + count // 4)]})
+            day += datetime.timedelta(days=1)
+        weeks.append({"contributionDays": week})
+    print(json.dumps({"data": {"viewer": {"login": "ada-example", "name": "Ada Example", "avatarUrl": "",
+                                          "contributionsCollection": {"contributionCalendar": {
+                                              "totalContributions": total, "weeks": weeks}}}}}))
