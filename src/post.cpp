@@ -8,6 +8,7 @@
 #include <QTextBoundaryFinder>
 
 #include <algorithm>
+#include <functional>
 
 namespace {
 
@@ -43,6 +44,39 @@ QString when(const QDate &from, const QDate &to, const QDate &today) {
     return "from " + english.toString(from, "MMM d") + " to " + english.toString(to, "MMM d");
 }
 
+// Hands over each link and character as X counts them, with where it ends and
+// what it weighs, until told to stop.
+void measure(const QString &text, const std::function<bool(qsizetype end, int weight)> &each) {
+    const auto characters = [&](qsizetype from, qsizetype to) {
+        const QString part = text.mid(from, to - from);
+        QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, part);
+        qsizetype start = 0;
+        for (qsizetype end = finder.toNextBoundary(); end > 0; end = finder.toNextBoundary()) {
+            int weight = 0;
+            bool emoji = false;
+            for (const uint c : part.mid(start, end - start).normalized(QString::NormalizationForm_C).toUcs4()) {
+                const bool light = c <= 4351 || (c >= 8192 && c <= 8205) || (c >= 8208 && c <= 8223)
+                                   || (c >= 8242 && c <= 8247);
+                weight += light ? 1 : 2;
+                emoji = emoji || c >= 0x1F000 || c == 0xFE0F || c == 0x20E3;
+            }
+            // A family or a flag is several characters but counts as one emoji.
+            if (!each(from + end, emoji ? 2 : weight))
+                return false;
+            start = end;
+        }
+        return true;
+    };
+    qsizetype done = 0;
+    for (auto it = Post::links().globalMatch(text); it.hasNext();) {
+        const auto match = it.next();
+        if (!characters(done, match.capturedStart()) || !each(match.capturedEnd(), 23))
+            return;
+        done = match.capturedEnd();
+    }
+    characters(done, text.size());
+}
+
 } // namespace
 
 int Post::score(const Activity &item) {
@@ -53,32 +87,31 @@ int Post::score(const Activity &item) {
     return scores.value(item.kind);
 }
 
-int Post::length(const QString &text) {
+const QRegularExpression &Post::links() {
     static const QRegularExpression link(
         "https?://[^\\s]+|\\b(?:[a-z0-9-]+\\.)+(?:com|org|net|io|dev|app|ai|co|sh|me|gg|xyz)\\b(?:/[^\\s]*)?",
         QRegularExpression::CaseInsensitiveOption);
-    QString rest = text.normalized(QString::NormalizationForm_C);
-    int total = 0;
-    for (auto it = link.globalMatch(rest); it.hasNext(); it.next())
-        total += 23;
-    rest.remove(link);
+    return link;
+}
 
-    QTextBoundaryFinder finder(QTextBoundaryFinder::Grapheme, rest);
-    qsizetype start = 0;
-    for (qsizetype end = finder.toNextBoundary(); end > 0; end = finder.toNextBoundary()) {
-        int weight = 0;
-        bool emoji = false;
-        for (const uint c : rest.mid(start, end - start).toUcs4()) {
-            const bool light = c <= 4351 || (c >= 8192 && c <= 8205) || (c >= 8208 && c <= 8223)
-                               || (c >= 8242 && c <= 8247);
-            weight += light ? 1 : 2;
-            emoji = emoji || c >= 0x1F000 || c == 0xFE0F || c == 0x20E3;
-        }
-        // A family or a flag is several characters but counts as one emoji.
-        total += emoji ? 2 : weight;
-        start = end;
-    }
+int Post::length(const QString &text) {
+    int total = 0;
+    measure(text, [&](qsizetype, int weight) {
+        total += weight;
+        return true;
+    });
     return total;
+}
+
+qsizetype Post::fitting(const QString &text, int limit) {
+    qsizetype fits = 0;
+    measure(text, [&](qsizetype end, int weight) {
+        limit -= weight;
+        if (limit >= 0)
+            fits = end;
+        return limit >= 0;
+    });
+    return fits;
 }
 
 QString Post::cleanTitle(const QString &message) {

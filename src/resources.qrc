@@ -7,6 +7,8 @@
         <file alias="ContributionMap.qml">ContributionMap.qml</file>
         <file alias="HelpPopup.qml">HelpPopup.qml</file>
         <file alias="HistoryPopup.qml">HistoryPopup.qml</file>
+        <file alias="IconButton.qml">IconButton.qml</file>
+        <file alias="PillButton.qml">PillButton.qml</file>
         <file alias="ToggleChip.qml">ToggleChip.qml</file>
         <file alias="gitweet.svg">../share/gitweet.svg</file>
         <file alias="i18n/en.json">i18n/en.json</file>

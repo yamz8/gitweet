@@ -6,17 +6,23 @@
 #include <QLocalServer>
 #include <QLocalSocket>
 #include <QQmlApplicationEngine>
+#include <QQmlComponent>
 #include <QQmlContext>
 #include <QQuickItem>
 #include <QQuickStyle>
+#include <QQuickTextDocument>
 #include <QQuickWindow>
 #include <QRegularExpression>
 #include <QTemporaryDir>
+#include <QTextBlock>
+#include <QTextDocument>
+#include <QTextLayout>
 #include <QtTest>
 
 #include "backend.h"
 #include "mapcard.h"
 #include "post.h"
+#include "posthighlighter.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -192,7 +198,7 @@ class GitweetTests : public QObject {
     Q_OBJECT
 
 private slots:
-    void initTestCase() { QQuickStyle::setStyle("Material"); MapCard::registerType(); }
+    void initTestCase() { QQuickStyle::setStyle("Material"); MapCard::registerType(); PostHighlighter::registerType(); }
 
     void lengthCountsLikeX() {
         QCOMPARE(Post::length("hello"), 5);
@@ -201,6 +207,46 @@ private slots:
         QCOMPARE(Post::length(QString::fromUtf8("日本")), 4);
         QCOMPARE(Post::length(QString::fromUtf8("🚀")), 2);
         QCOMPARE(Post::length(QString::fromUtf8("👩‍👩‍👧")), 2);
+    }
+
+    void whatDoesNotFitIsFound() {
+        QCOMPARE(Post::fitting("hello", 5), 5);
+        QCOMPARE(Post::fitting("hello", 4), 4);
+        QCOMPARE(Post::fitting("hello", -3), 0);
+        // A link and an emoji fit whole or not at all.
+        QCOMPARE(Post::fitting("see https://github.com/ada/tidepool", 27), 35);
+        QCOMPARE(Post::fitting("see https://github.com/ada/tidepool", 26), 4);
+        QCOMPARE(Post::fitting(QString::fromUtf8("a👩‍👩‍👧"), 2), 1);
+    }
+
+    void postsAreColoredLikeOnX() {
+        QQmlEngine engine;
+        QQmlComponent component(&engine);
+        component.setData("import QtQuick\nimport Gitweet\nTextEdit { id: e; textFormat: TextEdit.PlainText; "
+                          "PostHighlighter { target: e.textDocument; link: \"#0000ff\"; excess: \"#ff0000\" } }", {});
+        QScopedPointer<QObject> edit(component.create());
+        QVERIFY2(edit, qPrintable(component.errorString()));
+        QTextDocument *document = edit->property("textDocument").value<QQuickTextDocument *>()->textDocument();
+        // The text drawn in a color, or on one, across all lines.
+        const auto drawn = [&](const QColor &color, bool behind) {
+            QStringList found;
+            for (QTextBlock block = document->begin(); block.isValid(); block = block.next())
+                for (const auto &range : block.layout()->formats())
+                    if ((behind ? range.format.background() : range.format.foreground()) == QBrush(color))
+                        found << block.text().mid(range.start, range.length);
+            return found.join('|');
+        };
+        edit->setProperty("text", "#qt with @ada, fixes #12\nme@home https://github.com/ada");
+        QCOMPARE(drawn(Qt::blue, false), QString("#qt|@ada|https://github.com/ada"));
+        QCOMPARE(drawn(Qt::red, true), QString());
+
+        // Typing on the first line pushes the last one over, and undoing pulls it back.
+        edit->setProperty("text", QString(275, 'a') + "\nbcde");
+        QCOMPARE(drawn(Qt::red, true), QString());
+        QMetaObject::invokeMethod(edit.data(), "insert", Q_ARG(int, 0), Q_ARG(QString, "xy"));
+        QCOMPARE(drawn(Qt::red, true), QString("de"));
+        QMetaObject::invokeMethod(edit.data(), "undo");
+        QCOMPARE(drawn(Qt::red, true), QString());
     }
 
     void titlesLoseTheirPrefixes() {
@@ -650,7 +696,10 @@ private slots:
         Translator translator(dir.path() + "/language");
         QCoreApplication::installTranslator(&translator);
         Theme theme(dir.path());
-        Backend backend(fakeSetup(dir));
+        const Backend::Setup setup = fakeSetup(dir);
+        QDir().mkpath(setup.dataDirectory);
+        QVERIFY(write(setup.dataDirectory + "/gitweet.json", "{\"draft\": \"From last time\"}"));
+        Backend backend(setup);
         QSignalSpy opened(&backend, &Backend::openRequested);
 
         QQmlApplicationEngine engine;
@@ -669,6 +718,10 @@ private slots:
         QVERIFY(QTest::qWaitForWindowExposed(window));
         window->requestActivate();
         QVERIFY(QTest::qWaitForWindowActive(window));
+
+        // The draft from last time is still there.
+        QCOMPARE(backend.draft(), QString("From last time"));
+        QCOMPARE(item(window->contentItem(), "editor")->property("text").toString(), backend.draft());
 
         // The window asks GitHub by itself, and Space writes the first draft.
         QTRY_VERIFY(backend.activity()->count() > 0);
@@ -725,11 +778,11 @@ private slots:
         QCOMPARE(backend.from(), 100);
         QCOMPARE(backend.to(), 110);
 
-        // The caption reads on the accent: black on the fallback yellow.
+        // The caption reads on the button: the window's own color on its text color.
         auto *button = item(window->contentItem(), "postButton");
         QVERIFY(button);
         QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
-                 theme.accentForeground());
+                 theme.background());
 
         // Other days than the draft's: the window says so, and writes a new one when asked.
         QTest::keyClick(window, Qt::Key_1);
@@ -748,7 +801,7 @@ private slots:
         for (const int width : {1500, 900, 749, 720}) {
             window->resize(width, 814);
             QTRY_COMPARE(window->contentItem()->width(), width);
-            for (QQuickItem *part : {button, item(window->contentItem(), "mapChip"), card, redraft, editor}) {
+            for (QQuickItem *part : {button, item(window->contentItem(), "mapButton"), card, redraft, editor}) {
                 const auto right = [&] { return part->mapToItem(composer, QPointF(part->width(), 0)).x(); };
                 QTRY_VERIFY2(right() <= composer->width(),
                              qPrintable(QString("%1 at %2: %3").arg(part->objectName()).arg(width).arg(right())));
@@ -757,6 +810,35 @@ private slots:
         QTest::mouseClick(window, Qt::LeftButton, {}, redraft->mapToScene(QPointF(10, 10)).toPoint());
         QTRY_VERIFY2(backend.draft().startsWith("Tidepool 1.2 is out"), qPrintable(backend.draft()));
         QVERIFY(!outdated->isVisible());
+
+        // The picture's own button takes it off, and the one under the post puts it back.
+        const auto click = [&](QQuickItem *part) {
+            QTest::mouseClick(window, Qt::LeftButton, {}, part->mapToScene(QPointF(part->width() / 2, part->height() / 2)).toPoint());
+        };
+        click(item(window->contentItem(), "removeCard"));
+        QVERIFY(!backend.attachMap() && !card->isVisible());
+        click(item(window->contentItem(), "mapButton"));
+        QVERIFY(backend.attachMap() && card->isVisible());
+
+        // A click below the text starts writing, and the end of a long post stays in sight.
+        backend.setAttachMap(false);
+        auto *page = item(window->contentItem(), "page");
+        QTest::mouseClick(window, Qt::LeftButton, {}, page->mapToScene(QPointF(20, page->height() - 6)).toPoint());
+        QVERIFY(editor->hasActiveFocus());
+        for (int i = 0; i < 40; ++i)
+            QTest::keyClick(window, Qt::Key_Return);
+        QTRY_VERIFY(page->property("contentY").toDouble() > 0);
+        QTest::keyClick(window, Qt::Key_Escape);
+
+        // The style menu: single keys wait while it is open.
+        auto *styles = window->findChild<QObject *>("styles");
+        QVERIFY(styles);
+        click(item(window->contentItem(), "stylePill"));
+        QTRY_VERIFY(styles->property("opened").toBool());
+        QTest::keyClick(window, Qt::Key_P);
+        QVERIFY(!backend.showPrivate());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!styles->property("visible").toBool());
 
         auto *history = window->findChild<QObject *>("historyPopup");
         QTest::keyClick(window, Qt::Key_H);

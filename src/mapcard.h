@@ -16,6 +16,8 @@ class MapCard : public QQuickPaintedItem {
     Q_PROPERTY(QColor heat MEMBER m_heat NOTIFY changed)
     Q_PROPERTY(QColor background MEMBER m_background NOTIFY changed)
     Q_PROPERTY(QColor foreground MEMBER m_foreground NOTIFY changed)
+    // Rounds the picture on screen only, as X rounds what is attached to a post.
+    Q_PROPERTY(qreal corner MEMBER m_corner NOTIFY changed)
 
 public:
     // X shows a wide picture whole at 16:9.
@@ -40,5 +42,6 @@ private:
     QVariantList m_days;
     QString m_login;
     int m_from = -1, m_to = -1;
+    qreal m_corner = 0;
     QColor m_heat = Qt::green, m_background = Qt::black, m_foreground = Qt::white;
 };

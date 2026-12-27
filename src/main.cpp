@@ -13,6 +13,7 @@
 
 #include "backend.h"
 #include "mapcard.h"
+#include "posthighlighter.h"
 #include "theme.h"
 #include "translator.h"
 
@@ -37,6 +38,7 @@ int main(int argc, char *argv[]) {
     Theme theme;
     Backend backend(Backend::Setup{});
     MapCard::registerType();
+    PostHighlighter::registerType();
     QObject::connect(&translator, &Translator::changed, &backend, &Backend::retranslate);
     QObject::connect(&backend, &Backend::openRequested, &backend, [&backend](const QUrl &url) {
         if (!QDesktopServices::openUrl(url))

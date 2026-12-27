@@ -7,6 +7,7 @@
 #include <QImage>
 #include <QLocale>
 #include <QPainter>
+#include <QPainterPath>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <qqml.h>
@@ -32,6 +33,14 @@ void MapCard::registerType() { qmlRegisterType<MapCard>("Gitweet", 1, 0, "MapCar
 void MapCard::paint(QPainter *painter) {
     painter->scale(width() / Width, height() / Height);
     draw(painter);
+    if (m_corner <= 0)
+        return;
+    const double round = m_corner * Width / width();
+    QPainterPath outside;
+    outside.addRect(0, 0, Width, Height);
+    outside.addRoundedRect(0, 0, Width, Height, round, round);
+    painter->setCompositionMode(QPainter::CompositionMode_DestinationOut);
+    painter->fillPath(outside, Qt::black);
 }
 
 void MapCard::draw(QPainter *painter) const {

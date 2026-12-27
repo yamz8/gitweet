@@ -3,6 +3,7 @@
 #include <QDate>
 #include <QDateTime>
 #include <QList>
+#include <QRegularExpression>
 #include <QString>
 
 // One thing done on GitHub, as the list shows it and a post can mention it.
@@ -26,6 +27,12 @@ constexpr int Limit = 280;
 // The length X counts: a link is 23 whatever its real length, and emoji and
 // CJK characters count double.
 int length(const QString &text);
+
+// Where the text stops fitting in a limit, its end when all of it fits.
+qsizetype fitting(const QString &text, int limit);
+
+// What X makes a link of.
+const QRegularExpression &links();
 
 // "feat(ui): add a map (#12)" becomes "Add a map".
 QString cleanTitle(const QString &message);

@@ -20,7 +20,7 @@ ApplicationWindow {
 
     readonly property bool rightToLeft: Qt.application.layoutDirection === Qt.RightToLeft
     // Single keys are off while the post is being typed or a popup is open.
-    readonly property bool browsing: !composer.editor.activeFocus && !help.visible && !history.visible
+    readonly property bool browsing: !composer.editor.activeFocus && !composer.choosing && !help.visible && !history.visible
 
     function say(text) {
         toast.text = text
