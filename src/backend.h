@@ -11,6 +11,7 @@
 #include <QVariantList>
 
 #include <functional>
+#include <optional>
 
 #include "activitymodel.h"
 
@@ -60,6 +61,7 @@ public:
         QString gh, claude, dataDirectory, cacheDirectory;
         bool fetchAvatar = true;
         QString codex = {};
+        int assistantTimeoutMs = 120000;
     };
     explicit Backend(const Setup &setup, QObject *parent = nullptr);
     ~Backend() override;
@@ -81,7 +83,10 @@ public:
     bool signedOut() const { return m_problem == SignedOut; }
     bool stale() const { return m_stale && calendarReady(); }
     bool partialResults() const { return m_partialResults; }
-    bool canOpen() const { return !m_draft.trimmed().isEmpty() && draftLength() <= limit(); }
+    bool canOpen() const {
+        const int length = draftLength();
+        return length > 0 && length <= limit();
+    }
     bool loading() const { return m_loading; }
     bool activityLoading() const { return m_pending > 0 || m_debounce.isActive(); }
     bool writing() const { return !m_writingProvider.isEmpty(); }
@@ -90,7 +95,7 @@ public:
     QString error() const;
     QString draft() const { return m_draft; }
     void setDraft(const QString &draft);
-    int draftLength() const { return Post::length(m_draft); }
+    int draftLength() const { return Post::length(m_draft.trimmed()); }
     // The draft was written about other days than the ones selected now.
     bool draftOutdated() const;
     QDate draftFrom() const { return m_draftAbout.from; }
@@ -154,7 +159,7 @@ private:
     };
     enum class Assistant { Claude, Codex };
     struct Result {
-        bool started = false, ok = false;
+        bool started = false, ok = false, timedOut = false;
         QByteArray output;
         QString error;
     };
@@ -167,10 +172,17 @@ private:
         QDate from, to;
         bool operator==(const Span &) const = default;
     };
+    struct AssistantInput {
+        Span dates;
+        QStringList titles;
+        QString link;
+        bool operator==(const AssistantInput &) const = default;
+    };
     using Done = std::function<void(const Result &)>;
 
     void run(const QString &program, const QStringList &arguments, const QByteArray &input, int timeout,
              const Done &done, const QString &workingDirectory = {});
+    AssistantInput assistantInput() const;
     void writeWithAssistant(Assistant assistant);
     void fail(Problem problem, const QString &detail = {});
     void failGitHub(const Result &result);
@@ -210,7 +222,8 @@ private:
     QDateTime m_refreshedAt;
     bool m_loading = false, m_avatarFetched = false, m_recheckingLogin = false;
     QString m_writingProvider, m_alternative;
-    bool m_assistantInputsChanged = false, m_editedWhileWriting = false;
+    std::optional<AssistantInput> m_assistantInput;
+    bool m_editedWhileWriting = false;
     Problem m_problem = None;
     QString m_problemDetail;
     QString m_draft, m_style = "shipped";

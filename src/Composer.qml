@@ -583,7 +583,8 @@ Rectangle {
         }
         Connections {
             target: backend.activity
-            function onChanged() { if (review.visible) review.close() }
+            // The backend dismisses a late reply when its actual inputs change.
+            function onChanged() { if (review.visible && !review.lateReply) review.close() }
         }
         contentItem: ColumnLayout {
             spacing: 12

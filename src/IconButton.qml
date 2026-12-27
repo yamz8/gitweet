@@ -11,14 +11,20 @@ AbstractButton {
     property color tint: on ? theme.accent : Qt.alpha(theme.foreground, 0.55)
     property color fill: hovered ? Qt.alpha(tint, 0.14) : "transparent"
 
-    focusPolicy: Qt.StrongFocus
+    focusPolicy: Qt.TabFocus
     Keys.onShortcutOverride: event => {
         if (visualFocus && event.key === Qt.Key_Space)
             event.accepted = true
     }
-    // A disabled Ctrl+Enter shortcut must not activate the last clicked button.
-    Keys.onReturnPressed: event => { if (!event.modifiers) click() }
-    Keys.onEnterPressed: event => { if (!(event.modifiers & ~Qt.KeypadModifier)) click() }
+    // Only explicit keyboard focus may activate an action with Enter.
+    Keys.onReturnPressed: event => {
+        if (visualFocus && !event.isAutoRepeat && !event.modifiers)
+            click()
+    }
+    Keys.onEnterPressed: event => {
+        if (visualFocus && !event.isAutoRepeat && !(event.modifiers & ~Qt.KeypadModifier))
+            click()
+    }
     implicitWidth: 34
     implicitHeight: 34
     opacity: enabled ? 1 : 0.4

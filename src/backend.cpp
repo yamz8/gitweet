@@ -13,6 +13,7 @@
 #include <QPainter>
 #include <QPainterPath>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QStandardPaths>
 #include <QTemporaryDir>
@@ -24,7 +25,6 @@
 namespace {
 
 constexpr int CommandTimeout = 45000;
-constexpr int AssistantTimeout = 120000;
 constexpr int CommitPages = 3;
 constexpr int StaleAfterSeconds = 600;
 
@@ -39,7 +39,7 @@ const char ActivityQuery[] =
     "issueContributions(first:50){pageInfo{hasNextPage} nodes{issue{title url createdAt repository{nameWithOwner isPrivate url}}}} "
     "repositoryContributions(first:30){pageInfo{hasNextPage} nodes{occurredAt repository{nameWithOwner isPrivate url description}}}} "
     "repositories(first:50,ownerAffiliations:OWNER,orderBy:{field:PUSHED_AT,direction:DESC}){pageInfo{hasNextPage} nodes{"
-    "nameWithOwner isPrivate url releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){"
+    "nameWithOwner isPrivate url pushedAt releases(first:10,orderBy:{field:CREATED_AT,direction:DESC}){"
     "pageInfo{hasNextPage} nodes{name tagName url publishedAt isDraft}}}}}}";
 
 const char AssistantPrompt[] =
@@ -60,25 +60,19 @@ QStringList codexArguments() {
     return arguments;
 }
 
-struct AssistantInput {
-    QStringList titles;
-    QString link;
-};
-
-AssistantInput assistantInput(const ActivityModel &activity, bool includeLink) {
-    const auto items = Post::spread(Post::ranked(activity.selected()));
-    AssistantInput input;
-    for (const Activity &item : items) {
-        if (input.titles.size() == 60)
-            break;
-        if (item.title.trimmed().isEmpty())
-            continue;
-        // Only link the leading project, and keep the address local.
-        if (input.titles.isEmpty() && includeLink && !item.isPrivate)
-            input.link = item.repoUrl;
-        input.titles << item.title;
-    }
-    return input;
+bool reportsUsageLimit(const QString &diagnostic) {
+    // Codex can echo the prompt before its final ERROR line. Claude can instead
+    // return a single plain error on stdout. Never search the whole transcript.
+    const QString last = diagnostic.section('\n', -1).trimmed();
+    static const QRegularExpression prefix("^(?:API )?error:\\s*", QRegularExpression::CaseInsensitiveOption);
+    const auto error = prefix.match(last);
+    if (!error.hasMatch() && diagnostic.contains('\n'))
+        return false;
+    const QString message = error.hasMatch() ? last.mid(error.capturedEnd()) : last;
+    static const QRegularExpression limit(
+        "^(?:(?:usage|rate) limit (?:reached|exceeded)|you(?:'ve| have) hit your (?:usage )?limit)\\b",
+        QRegularExpression::CaseInsensitiveOption);
+    return limit.match(message).hasMatch() || (error.hasMatch() && message.startsWith("429 "));
 }
 
 QString orStandard(const QString &given, QStandardPaths::StandardLocation location) {
@@ -130,15 +124,20 @@ Backend::Backend(const Setup &setup, QObject *parent) : QObject(parent), m_setup
     connect(this, &Backend::selectionChanged, this, &Backend::draftOutdatedChanged);
     connect(this, &Backend::draftChanged, this, &Backend::draftOutdatedChanged);
 
-    // Even changing a selection and changing it back cancels automatic replacement.
+    // A refresh resets the model and emits selectionChanged even for the
+    // same days. Only a real change should invalidate a pending reply.
     const auto invalidate = [this] {
-        m_assistantInputsChanged = true;
+        m_assistantInput.reset();
         dismissAlternative();
     };
     connect(this, &Backend::draftChanged, this, [this] { m_editedWhileWriting = true; });
     connect(this, &Backend::settingsChanged, this, invalidate);
-    connect(this, &Backend::selectionChanged, this, invalidate);
-    connect(&m_activity, &ActivityModel::changed, this, invalidate);
+    const auto checkSelection = [this, invalidate] {
+        if (m_assistantInput && *m_assistantInput != assistantInput())
+            invalidate();
+    };
+    connect(this, &Backend::selectionChanged, this, checkSelection);
+    connect(&m_activity, &ActivityModel::changed, this, checkSelection);
 
     load();
 
@@ -174,18 +173,22 @@ void Backend::run(const QString &program, const QStringList &arguments, const QB
     connect(process, &QProcess::errorOccurred, this, [=](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart)
             return;
+        timer->stop();
         process->deleteLater();
         done({});
     });
     connect(process, &QProcess::finished, this, [=](int code, QProcess::ExitStatus status) {
+        // The single-shot timer is inactive before it emits the timeout that kills the process.
+        const bool timedOut = !timer->isActive();
+        timer->stop();
         process->deleteLater();
-        done({true, status == QProcess::NormalExit && code == 0, process->readAllStandardOutput(),
+        done({true, !timedOut && status == QProcess::NormalExit && code == 0, timedOut, process->readAllStandardOutput(),
               QString::fromUtf8(process->readAllStandardError()).trimmed()});
     });
+    timer->start(timeout);
     process->start(program, arguments);
     process->write(input);
     process->closeWriteChannel();
-    timer->start(timeout);
 }
 
 QString Backend::error() const {
@@ -492,7 +495,14 @@ void Backend::fetchContributions(int generation, const QDateTime &start, const Q
             }
             for (const char *key : {"pullRequestContributions", "issueContributions", "repositoryContributions"})
                 m_fetching.partial |= work[key]["pageInfo"]["hasNextPage"].toBool();
-            m_fetching.partial |= viewer["repositories"]["pageInfo"]["hasNextPage"].toBool();
+            // Repositories are sorted by most recent push across all dates.
+            // Older pages are only relevant if the cutoff reaches this range.
+            const auto repositories = viewer["repositories"].toObject();
+            const auto nodes = repositories["nodes"].toArray();
+            if (repositories["pageInfo"]["hasNextPage"].toBool() && !nodes.isEmpty()) {
+                const auto cutoff = QDateTime::fromString(nodes.last()["pushedAt"].toString(), Qt::ISODate);
+                m_fetching.partial |= cutoff.isValid() && cutoff >= start;
+            }
             QList<Activity> found;
             for (const QJsonValue &node : work["pullRequestContributions"]["nodes"].toArray()) {
                 const QJsonObject pull = node["pullRequest"].toObject();
@@ -515,7 +525,7 @@ void Backend::fetchContributions(int generation, const QDateTime &start, const Q
                                       about.isEmpty() ? repository["nameWithOwner"].toString().section('/', -1) : about,
                                       repository["url"].toString(), node["occurredAt"].toString());
             }
-            for (const QJsonValue &repository : viewer["repositories"]["nodes"].toArray()) {
+            for (const QJsonValue &repository : nodes) {
                 if (!m_showPrivate && repository["isPrivate"].toBool())
                     continue;
                 const QJsonArray releases = repository["releases"]["nodes"].toArray();
@@ -656,7 +666,24 @@ void Backend::keepDraft() {
     saveSoon();
 }
 
-QStringList Backend::assistantTitles() const { return assistantInput(m_activity, false).titles; }
+Backend::AssistantInput Backend::assistantInput() const {
+    const auto items = Post::spread(Post::ranked(m_activity.selected()));
+    AssistantInput input;
+    input.dates = selection();
+    for (const Activity &item : items) {
+        if (input.titles.size() == 60)
+            break;
+        if (item.title.trimmed().isEmpty())
+            continue;
+        // Only link the leading project, and keep the address local.
+        if (input.titles.isEmpty() && m_includeLink && !item.isPrivate)
+            input.link = item.repoUrl;
+        input.titles << item.title;
+    }
+    return input;
+}
+
+QStringList Backend::assistantTitles() const { return assistantInput().titles; }
 
 void Backend::writeWithClaude() { writeWithAssistant(Assistant::Claude); }
 
@@ -665,6 +692,7 @@ void Backend::writeWithCodex() { writeWithAssistant(Assistant::Codex); }
 void Backend::dismissAlternative() {
     if (m_alternative.isEmpty())
         return;
+    m_assistantInput.reset();
     m_alternative.clear();
     emit alternativeChanged();
 }
@@ -681,7 +709,7 @@ void Backend::writeWithAssistant(Assistant assistant) {
     // A request must never run later against a different set of checked items.
     if (writing() || m_loading || activityLoading())
         return;
-    const AssistantInput input = assistantInput(m_activity, m_includeLink);
+    const AssistantInput input = assistantInput();
     if (input.titles.isEmpty()) {
         fail(NothingTicked);
         return;
@@ -704,38 +732,42 @@ void Backend::writeWithAssistant(Assistant assistant) {
                       "--model", "sonnet", "--system-prompt", AssistantPrompt};
     const QByteArray titles = QJsonDocument(QJsonArray::fromStringList(input.titles)).toJson(QJsonDocument::Compact);
     dismissAlternative();
-    m_assistantInputsChanged = m_editedWhileWriting = false;
+    m_assistantInput = input;
+    m_editedWhileWriting = false;
     m_writingProvider = codex ? "codex" : "claude";
     emit busyChanged();
-    run(program, arguments, titles, AssistantTimeout,
-        [this, folder, codex, link = input.link, about = selection()](const Result &result) {
+    run(program, arguments, titles, m_setup.assistantTimeoutMs,
+        [this, folder, codex](const Result &result) {
             m_writingProvider.clear();
+            auto request = std::exchange(m_assistantInput, std::nullopt);
             const QString text = QString::fromUtf8(result.output).trimmed();
             if (!result.started) {
                 fail(codex ? NoCodex : NoClaude);
+            } else if (result.timedOut) {
+                fail(codex ? CodexFailed : ClaudeFailed, tr("the request took too long"));
             } else if (!result.ok || text.isEmpty()) {
-                // The CLIs may echo user input in diagnostics. Never display the raw transcript.
-                const QString detail = result.error + text;
-                const bool limited = detail.contains("usage limit", Qt::CaseInsensitive)
-                                     || detail.contains("rate limit", Qt::CaseInsensitive);
-                const QString message = limited ? tr("Usage limit reached")
-                                      : detail.isEmpty() ? tr("the request took too long")
-                                                         : tr("Check your sign-in and try again.");
-                fail(codex ? CodexFailed : ClaudeFailed, message);
-            } else if (m_assistantInputsChanged) {
+                const bool limited = reportsUsageLimit(result.error)
+                                     || (!codex && !text.contains('\n') && reportsUsageLimit(text));
+                fail(codex ? CodexFailed : ClaudeFailed,
+                     limited ? tr("Usage limit reached") : tr("Check your sign-in and try again."));
+            } else if (!request) {
                 fail(DraftChanged);
             } else {
                 if (m_problem != NotSaved)
                     fail(None);
                 QString footer;
-                if (!link.isEmpty() && !Post::links().match(text).hasMatch())
-                    footer = "\n\n" + link;
+                // File and package names such as install.sh can count as bare
+                // domains for length, but aren't a substitute for a project URL.
+                static const QRegularExpression url(R"(\bhttps?://[^\s/]+)", QRegularExpression::CaseInsensitiveOption);
+                if (!request->link.isEmpty() && !url.match(text).hasMatch())
+                    footer = "\n\n" + request->link;
                 const QString draft = Post::bounded(text, Post::Limit - Post::length(footer)) + footer;
                 if (m_editedWhileWriting) {
+                    m_assistantInput = std::move(request);
                     m_alternative = draft;
                     emit alternativeChanged();
                 } else {
-                    suggest(draft, about);
+                    suggest(draft, request->dates);
                 }
             }
             emit busyChanged();

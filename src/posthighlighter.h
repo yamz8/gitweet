@@ -28,6 +28,10 @@ protected:
     void highlightBlock(const QString &text) override;
 
 private:
+    void updateExcess();
+
     QQuickTextDocument *m_target = nullptr;
+    QMetaObject::Connection m_contentsChange;
+    int m_excessStart = 0, m_excessEnd = 0;
     QColor m_link = Qt::blue, m_excess = Qt::red;
 };

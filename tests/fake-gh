@@ -55,6 +55,9 @@ if "search/commits" in args:
     print(json.dumps({"total_count": len(items), "items": items}))
 elif any(a.startswith("from=") for a in args):
     since = next(a for a in args if a.startswith("from="))[5:]
+    cutoff = os.environ.get("FAKE_GH_REPO_CUTOFF")
+    if cutoff and not any("pushedAt" in a for a in args):
+        sys.exit("Missing repository push time in query")
     old = since < at(3, 0)
     pulls = [{"pullRequest": {"title": "Show sunrise and sunset on the dial", "merged": True, "createdAt": at(2, 12),
                               "url": "https://github.com/ada-example/lantern/pull/7", "repository": repo("lantern")}}]
@@ -64,7 +67,8 @@ elif any(a.startswith("from=") for a in args):
             "pullRequestContributions": {"nodes": pulls if old else []},
             "issueContributions": {"nodes": []},
             "repositoryContributions": {"nodes": []}},
-        "repositories": {"nodes": [{**repo("tidepool"), "releases": {"nodes": [
+        "repositories": {"pageInfo": {"hasNextPage": bool(cutoff)}, "nodes": [
+            {**repo("tidepool"), "pushedAt": cutoff or at(0, 11), "releases": {"nodes": [
             {"name": "Tidepool 1.2", "tagName": "v1.2", "isDraft": False, "publishedAt": at(1, 12),
              "url": "https://github.com/ada-example/tidepool/releases/tag/v1.2"},
             {"name": "", "tagName": "v0.1", "isDraft": False, "publishedAt": at(300, 12),

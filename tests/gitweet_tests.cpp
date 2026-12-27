@@ -248,6 +248,18 @@ private slots:
         QCOMPARE(drawn(Qt::red, true), QString("de"));
         QMetaObject::invokeMethod(edit.data(), "undo");
         QCOMPARE(drawn(Qt::red, true), QString());
+
+        // Keep padding in the editor, but count only what the handoff sends.
+        const QString padded = " \n\t " + QString(276, 'a') + "  \nb \t\n  ";
+        edit->setProperty("text", padded);
+        QCOMPARE(drawn(Qt::red, true), QString());
+        QMetaObject::invokeMethod(edit.data(), "insert", Q_ARG(int, int(padded.size())), Q_ARG(QString, "x"));
+        QCOMPARE(drawn(Qt::red, true), QString(" \t|  x"));
+        QMetaObject::invokeMethod(edit.data(), "undo");
+        QCOMPARE(drawn(Qt::red, true), QString());
+        QCOMPARE(edit->property("text").toString(), padded);
+        edit->setProperty("text", " \n" + QString(279, 'a') + "日本 \t\n");
+        QCOMPARE(drawn(Qt::red, true), QString("日本"));
     }
 
     void titlesLoseTheirPrefixes() {
@@ -327,6 +339,25 @@ private slots:
         QCOMPARE(again.total(), backend.total());
     }
 
+    void repositoryPaginationOnlyWarnsForRelevantDates() {
+        QTemporaryDir dir;
+        auto setup = fakeSetup(dir);
+        const auto gh = setup.gh.toUtf8();
+        setup.gh = dir.filePath("paginated-gh");
+        const auto cutoff = QDate::currentDate().addDays(-6).startOfDay().toUTC().toString(Qt::ISODate).toUtf8();
+        QVERIFY(script(setup.gh, "FAKE_GH_REPO_CUTOFF='" + cutoff + "' '" + gh + "' \"$@\"\n"));
+        Backend backend(setup);
+        backend.refresh();
+        QTRY_VERIFY(backend.activity()->count() > 0);
+        QVERIFY(!backend.partialResults());
+        backend.selectLast(7);
+        QTRY_VERIFY(!backend.activityLoading());
+        QVERIFY(backend.error().isEmpty());
+        QVERIFY(backend.partialResults()); // The final push is exactly at the boundary.
+        backend.selectLast(1);
+        QVERIFY(!backend.partialResults());
+    }
+
     void privateWorkIsNeitherAskedForNorTicked() {
         QTemporaryDir dir;
         qputenv("FAKE_GH_LOG", dir.filePath("log").toUtf8());
@@ -403,6 +434,60 @@ private slots:
         QVERIFY(!QFile::exists(dir.filePath("input")));
     }
 
+    void unchangedRefreshPreservesAssistantReplies() {
+        QTemporaryDir dir;
+        const auto setup = fakeSetup(dir);
+        const auto gate = dir.filePath("continue");
+        QVERIFY(script(setup.codex, "while [[ ! -f '" + gate.toUtf8() + "' ]]; do sleep 0.02; done\necho 'New reply'\n"));
+        Backend backend(setup);
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        backend.refresh();
+        QTRY_VERIFY(backend.activity()->count() > 1);
+        backend.activity()->toggle(0);
+        backend.writeWithCodex();
+        backend.refresh();
+        QTRY_VERIFY(!backend.loading() && !backend.activityLoading());
+        QVERIFY(backend.writing());
+        QVERIFY(write(gate, "go"));
+        QTRY_COMPARE(suggested.count(), 1);
+        QVERIFY(backend.error().isEmpty());
+
+        backend.writeWithCodex();
+        backend.setDraft("My edit");
+        QTRY_VERIFY(!backend.writing());
+        const auto reply = backend.alternative();
+        QVERIFY(reply.startsWith("New reply"));
+        backend.refresh();
+        QTRY_VERIFY(!backend.loading() && !backend.activityLoading());
+        QCOMPARE(backend.alternative(), reply);
+        QCOMPARE(backend.draft(), "My edit");
+        auto changed = backend.activity()->items();
+        for (auto &item : changed)
+            if (item.selected)
+                item.title += " (updated)";
+        backend.activity()->setItems(changed);
+        QVERIFY(backend.alternative().isEmpty());
+        QCOMPARE(suggested.count(), 1);
+    }
+
+    void assistantFooterRequiresAnExplicitUrlToSkipIt() {
+        QTemporaryDir dir;
+        const auto setup = fakeSetup(dir);
+        Backend backend(setup);
+        backend.activity()->setItems({made("commit", "clock", "Faster setup")});
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        const QString bare = "Updated install.sh for socket.io.";
+        QVERIFY(script(setup.codex, "echo '" + bare.toUtf8() + "'\n"));
+        backend.writeWithCodex();
+        QTRY_COMPARE(suggested.count(), 1);
+        QCOMPARE(suggested.takeFirst().first().toString(), bare + "\n\nhttps://github.com/ada/clock");
+        const QString linked = "Updated install.sh. See HTTPS://example.org/setup";
+        QVERIFY(script(setup.claude, "echo '" + linked.toUtf8() + "'\n"));
+        backend.writeWithClaude();
+        QTRY_COMPARE(suggested.count(), 1);
+        QCOMPARE(suggested.takeFirst().first().toString(), linked);
+    }
+
     void codexReceivesOnlyApprovedTitles() {
         QTemporaryDir dir;
         const Backend::Setup setup = fakeSetup(dir);
@@ -464,6 +549,44 @@ private slots:
         QCOMPARE(suggested.count(), 0);
         QVERIFY(backend.alternative().isEmpty());
         QVERIFY(!backend.error().isEmpty());
+    }
+
+    void assistantTimeoutTakesPrecedenceOverPartialOutput() {
+        QTemporaryDir dir;
+        auto setup = fakeSetup(dir);
+        setup.assistantTimeoutMs = 250;
+        QVERIFY(script(setup.codex, "echo 'partial sensitive draft'\n"
+                                    "echo 'ERROR: Rate limit reached' >&2\nexec sleep 5\n"));
+        Backend backend(setup);
+        backend.activity()->setItems({made("commit", "clock", "Faster lookup")});
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        backend.writeWithCodex();
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(backend.error(), QString("Codex couldn't write a draft: the request took too long"));
+        QCOMPARE(suggested.count(), 0);
+        QVERIFY(backend.alternative().isEmpty());
+    }
+
+    void assistantLimitsComeFromDiagnosticsOnly() {
+        QTemporaryDir dir;
+        const auto setup = fakeSetup(dir);
+        Backend backend(setup);
+        backend.activity()->setItems({made("commit", "clock", "Handle rate limits on private lookups")});
+        QVERIFY(script(setup.codex, "cat >&2\necho >&2\necho 'ERROR: sign-in required' >&2\nexit 1\n"));
+        backend.writeWithCodex();
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(backend.error(), QString("Codex couldn't write a draft: Check your sign-in and try again."));
+
+        QVERIFY(script(setup.codex, "echo 'sensitive transcript' >&2\n"
+                                    "echo 'ERROR: You have hit your usage limit. Try again later.' >&2\nexit 1\n"));
+        backend.writeWithCodex();
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(backend.error(), QString("Codex couldn't write a draft: Usage limit reached"));
+
+        QVERIFY(script(setup.claude, "exit 1\n"));
+        backend.writeWithClaude();
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(backend.error(), QString("Claude couldn't write a draft: Check your sign-in and try again."));
     }
 
     void assistantRepliesFitWithALocalLinkAndErrorsStayPrivate() {
@@ -690,6 +813,28 @@ private slots:
         QVERIFY(!backend.error().isEmpty());
         QVERIFY(backend.history().isEmpty());
         QCOMPARE(backend.draft(), "Ready");
+    }
+
+    void onlyTheTrimmedDraftCountsForHandoff() {
+        QTemporaryDir dir;
+        Backend backend(fakeSetup(dir));
+        QSignalSpy opened(&backend, &Backend::openRequested);
+        backend.setDraft(" \n\t ");
+        QCOMPARE(backend.draftLength(), 0);
+        QVERIFY(!backend.canOpen());
+        const QString sent = QString(276, 'x') + "  \ny";
+        const QString padded = " \n\t " + sent + " \t\n  ";
+        backend.setDraft(padded);
+        QCOMPARE(backend.draftLength(), 280);
+        QVERIFY(backend.canOpen());
+        QVERIFY(backend.post());
+        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.first().first().toUrl().query(QUrl::FullyDecoded), "text=" + sent);
+        QCOMPARE(backend.history().first().toMap()["text"].toString(), sent);
+        QCOMPARE(backend.draft(), padded);
+        backend.setDraft(padded + "x");
+        QCOMPARE(backend.draftLength(), Post::length((padded + "x").trimmed()));
+        QVERIFY(!backend.canOpen());
     }
 
     void fullYearIncludesItsFirstMorning() {
@@ -978,20 +1123,58 @@ private slots:
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.draft(), draft);
 
+        const auto click = [&](QQuickItem *part) {
+            QVERIFY(part && part->isVisible());
+            const auto center = part->mapToScene(QPointF(part->width() / 2, part->height() / 2));
+            QTest::mouseClick(window, Qt::LeftButton, {}, center.toPoint());
+        };
+        const auto repeat = [&](Qt::Key key, Qt::KeyboardModifiers modifiers) {
+            QTest::simulateEvent(window, true, key, modifiers, {}, true);
+            QTest::simulateEvent(window, false, key, modifiers, {}, true);
+        };
+        // With the editor active, clicking a control must not turn the next
+        // letters into commands. Keyboard focus still lets Enter activate it.
+        for (const char *name : {"writeButton", "linkButton", "selectAll"}) {
+            auto *part = item(window->contentItem(), name);
+            QVERIFY(part && part->isEnabled());
+            QSignalSpy clicks(part, SIGNAL(clicked()));
+            editor->forceActiveFocus();
+            click(part);
+            QVERIFY(editor->hasActiveFocus());
+            QCOMPARE(clicks.count(), 1);
+
+            part->forceActiveFocus(Qt::MouseFocusReason);
+            QTest::keyClick(window, Qt::Key_Return);
+            QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
+            QCOMPARE(clicks.count(), 1);
+            editor->forceActiveFocus();
+            part->forceActiveFocus(Qt::TabFocusReason);
+            repeat(Qt::Key_Return, Qt::NoModifier);
+            repeat(Qt::Key_Enter, Qt::KeypadModifier);
+            QTest::keyClick(window, Qt::Key_Return, Qt::ShiftModifier);
+            QCOMPARE(clicks.count(), 1);
+            QTest::keyClick(window, Qt::Key_Return);
+            QCOMPARE(clicks.count(), 2);
+        }
+
         // While typing, the single keys are letters.
         QTest::keyClick(window, Qt::Key_E);
         QVERIFY(editor->hasActiveFocus());
+        click(item(window->contentItem(), "copyButton"));
+        QVERIFY(editor->hasActiveFocus());
         QTest::keyClick(window, Qt::Key_A, Qt::ControlModifier);
-        for (const char key : {'q', ' ', 'p', '1', '?'})
+        for (const char key : {'q', ' ', 'p', '1', '?', 'a', 'd'})
             QTest::keyClick(window, key);
-        QCOMPARE(backend.draft(), QString("q p1?"));
+        QCOMPARE(backend.draft(), QString("q p1?ad"));
         QVERIFY(!backend.showPrivate());
 
         QGuiApplication::clipboard()->clear();
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        repeat(Qt::Key_Return, Qt::ControlModifier);
+        repeat(Qt::Key_Enter, Qt::ControlModifier | Qt::KeypadModifier);
         QCOMPARE(opened.count(), 1);
         QCOMPARE(QGuiApplication::clipboard()->image().size(), QSize(1200, 675));
-        QCOMPARE(backend.draft(), QString("q p1?"));
+        QCOMPARE(backend.draft(), QString("q p1?ad"));
         QTest::keyClick(window, Qt::Key_Escape);
         QVERIFY(!editor->hasActiveFocus());
 
@@ -1057,10 +1240,6 @@ private slots:
         QVERIFY(!outdated->isVisible());
 
         // The picture's own button takes it off, and the one under the post puts it back.
-        const auto click = [&](QQuickItem *part) {
-            QVERIFY(part && part->isVisible());
-            QTest::mouseClick(window, Qt::LeftButton, {}, part->mapToScene(QPointF(part->width() / 2, part->height() / 2)).toPoint());
-        };
         const auto screenshot = [&](const QString &name) {
             if (const QString folder = qEnvironmentVariable("GITWEET_TEST_SCREENSHOTS"); !folder.isEmpty()) {
                 QTest::qWait(150);
@@ -1145,6 +1324,9 @@ private slots:
         click(item(window->contentItem(), "reviewReply"));
         QTRY_VERIFY(approval->property("opened").toBool());
         screenshot("later");
+        backend.refresh();
+        QTRY_VERIFY(!backend.loading() && !backend.activityLoading());
+        QVERIFY(approval->property("opened").toBool());
         click(item(window->contentItem(), "confirmSend"));
         QTRY_VERIFY(backend.draft().startsWith("A later result"));
         QTRY_VERIFY(!approval->property("visible").toBool());
@@ -1184,11 +1366,22 @@ private slots:
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!preview->property("visible").toBool());
 
+        // The test window has only a signal spy for the browser handoff.
+        // Enter after a mouse click must not open the same draft a second time.
+        map->forceActiveFocus(Qt::MouseFocusReason);
+        const int earlier = backend.history().size();
+        click(button);
+        QCOMPARE(opened.count(), 2);
+        QTest::keyClick(window, Qt::Key_Return);
+        QTest::keyClick(window, Qt::Key_Enter, Qt::KeypadModifier);
+        QCOMPARE(opened.count(), 2);
+        QCOMPARE(backend.history().size(), earlier + 1);
+
         // The editor, button and keyboard must agree on the same length limit.
         editor->setProperty("text", QString(281, 'x'));
         QVERIFY(!button->isEnabled());
         QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
-        QCOMPARE(opened.count(), 1);
+        QCOMPARE(opened.count(), 2);
         editor->setProperty("text", "Keep this draft");
         QVERIFY(button->isEnabled());
 

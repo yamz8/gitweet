@@ -52,12 +52,17 @@ ApplicationWindow {
     Shortcut { sequence: "Q"; enabled: win.browsing; onActivated: win.close() }
     Shortcut { sequences: ["Ctrl+Q", "Ctrl+W"]; onActivated: win.close() }
     Shortcut { sequence: "Space"; enabled: win.browsing && !activityPane.navigating; onActivated: backend.write() }
-    Shortcut { sequence: "A"; enabled: win.browsing && composer.canAsk; onActivated: composer.ask("Claude") }
-    Shortcut { sequence: "D"; enabled: win.browsing && composer.canAsk; onActivated: composer.ask("Codex") }
+    Shortcut { sequence: "A"; autoRepeat: false; enabled: win.browsing && composer.canAsk; onActivated: composer.ask("Claude") }
+    Shortcut { sequence: "D"; autoRepeat: false; enabled: win.browsing && composer.canAsk; onActivated: composer.ask("Codex") }
     Shortcut { sequence: "F"; enabled: win.browsing && backend.activity.count > 0; onActivated: activityPane.focusList() }
     Shortcut { sequence: "S"; enabled: win.browsing; onActivated: win.nextStyle() }
     Shortcut { sequence: "E"; enabled: win.browsing; onActivated: composer.editor.forceActiveFocus() }
-    Shortcut { sequences: ["Ctrl+Return", "Ctrl+Enter"]; enabled: backend.canOpen && !help.visible && !history.visible && !composer.choosing && !unsaved.visible; onActivated: composer.post() }
+    Shortcut {
+        sequences: ["Ctrl+Return", "Ctrl+Enter"]
+        enabled: backend.canOpen && !help.visible && !history.visible && !composer.choosing && !unsaved.visible
+        autoRepeat: false
+        onActivated: composer.post()
+    }
     Shortcut { sequence: "C"; enabled: win.browsing && backend.draft.trim() !== ""; onActivated: { backend.copyDraft(); win.say(qsTr("Text copied")) } }
     Shortcut { sequence: "I"; enabled: win.browsing && backend.calendarReady; onActivated: { if (composer.card.copy()) win.say(qsTr("Map picture copied")) } }
     Shortcut {
