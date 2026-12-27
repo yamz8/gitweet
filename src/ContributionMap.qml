@@ -14,10 +14,22 @@ Item {
     readonly property real cell: pitch - Math.max(2, Math.round(pitch * 0.18))
     readonly property real startX: Math.floor((width - 40 - weeks * pitch) / 2) + 40
     readonly property color heat: theme.colors.green || theme.accent
+    readonly property int labelSize: Math.max(11, Math.min(theme.textSize - 1, pitch, 15))
 
     LayoutMirroring.enabled: false
     LayoutMirroring.childrenInherit: true
     implicitHeight: pitch * 7 + 24
+
+    // Presets, refreshes and history can change the selection from outside the map.
+    Connections {
+        target: backend
+        function onSelectionChanged() { map.anchor = backend.to }
+    }
+    function select(start, end) {
+        backend.select(start, end)
+        // Keep the gesture's origin even when a drag crosses it in either direction.
+        anchor = start
+    }
 
     function shade(level) {
         const amount = [0, 0.35, 0.55, 0.78, 1][level]
@@ -41,10 +53,10 @@ Item {
             if (anchor !== backend.from && anchor !== backend.to)
                 anchor = backend.to
             const edge = anchor === backend.to ? backend.from : backend.to
-            backend.select(anchor, Math.max(0, Math.min(last, edge + by)))
+            select(anchor, Math.max(0, Math.min(last, edge + by)))
         } else {
             anchor = Math.max(0, Math.min(last, (by < 0 ? backend.from : backend.to) + by))
-            backend.select(anchor, anchor)
+            select(anchor, anchor)
         }
     }
 
@@ -56,21 +68,21 @@ Item {
             x: map.startX + modelData.week * map.pitch
             y: 0
             text: translator.language && modelData.date.toLocaleString(Qt.locale(), "MMM")
-            font.pixelSize: 11
+            font.pixelSize: map.labelSize
             color: theme.foreground
-            opacity: 0.65
+            opacity: 0.85
         }
     }
     Repeater {
-        model: [1, 3, 5]
+        model: backend.calendarReady ? [1, 3, 5] : []
         delegate: Label {
             required property int modelData
             x: map.startX - width - 8
             y: 22 + modelData * map.pitch + (map.cell - height) / 2
             text: translator.language && Qt.locale().standaloneDayName(modelData, Locale.ShortFormat)
-            font.pixelSize: 11
+            font.pixelSize: map.labelSize
             color: theme.foreground
-            opacity: 0.65
+            opacity: 0.85
         }
     }
     Repeater {
@@ -83,7 +95,7 @@ Item {
             y: 22 + modelData.weekday * map.pitch
             width: map.cell
             height: map.cell
-            radius: Math.min(3, Math.max(2, theme.radius))
+            radius: Math.min(3, theme.radius)
             color: map.shade(modelData.level)
             border.width: chosen ? 2 : map.hovered === index ? 1 : 0
             border.color: theme.foreground
@@ -97,18 +109,15 @@ Item {
         onPositionChanged: mouse => {
             map.hovered = map.indexAt(mouse.x, mouse.y)
             if (pressed && map.hovered >= 0 && map.anchor >= 0)
-                backend.select(map.anchor, map.hovered)
+                map.select(map.anchor, map.hovered)
         }
         onPressed: mouse => {
             const index = map.indexAt(mouse.x, mouse.y)
             if (index < 0)
                 return
-            if (mouse.modifiers & Qt.ShiftModifier && map.anchor >= 0) {
-                backend.select(map.anchor, index)
-            } else {
-                map.anchor = index
-                backend.select(index, index)
-            }
+            map.forceActiveFocus(Qt.MouseFocusReason)
+            const start = mouse.modifiers & Qt.ShiftModifier ? (map.anchor >= 0 ? map.anchor : backend.to) : index
+            map.select(start, index)
         }
         onExited: map.hovered = -1
     }
@@ -126,7 +135,7 @@ Item {
         Label {
             id: tip
             anchors.centerIn: parent
-            font.pixelSize: 12
+            font.pixelSize: theme.textSize
             color: theme.background
             text: parent.day && translator.language
                 ? qsTr("%Ln contributions", "", parent.day.count) + "  ·  "

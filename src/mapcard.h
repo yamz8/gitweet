@@ -27,7 +27,7 @@ public:
     void paint(QPainter *painter) override;
     QImage image() const;
 
-    Q_INVOKABLE void copy() const;
+    Q_INVOKABLE bool copy() const;
     // Saves into the Pictures folder and returns the path, empty when it failed.
     Q_INVOKABLE QString save(const QString &directory = {}) const;
 
@@ -37,6 +37,7 @@ signals:
     void changed();
 
 private:
+    bool validSelection() const;
     void draw(QPainter *painter) const;
 
     QVariantList m_days;

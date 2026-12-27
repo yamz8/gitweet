@@ -19,6 +19,7 @@ class Theme : public QObject {
     Q_PROPERTY(QColor foreground READ foreground NOTIFY changed)
     Q_PROPERTY(QVariantMap colors READ colors NOTIFY changed)
     Q_PROPERTY(bool light READ light NOTIFY changed)
+    Q_PROPERTY(int textSize READ textSize NOTIFY changed)
     Q_PROPERTY(int radius READ radius NOTIFY changed)
 
 public:
@@ -33,6 +34,7 @@ public:
     QColor foreground() const { return color("foreground"); }
     QVariantMap colors() const;
     bool light() const { return m_light; }
+    int textSize() const { return m_textSize; }
     int radius() const { return m_radius; }
 
     struct Palette {
@@ -49,7 +51,8 @@ private:
     void reload();
     void refreshRounding();
 
-    QString m_directory;
+    QString m_directory, m_shellConfig;
+    int m_textSize = 12;
     QHash<QString, QColor> m_colors;
     bool m_light = false;
     QFileSystemWatcher m_watcher;

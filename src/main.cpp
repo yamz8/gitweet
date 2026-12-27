@@ -1,5 +1,7 @@
 // gitweet — see what you did on GitHub, and write the post about it.
 
+#include <QDBusConnection>
+#include <QDBusMessage>
 #include <QDesktopServices>
 #include <QGuiApplication>
 #include <QIcon>
@@ -17,16 +19,45 @@
 #include "theme.h"
 #include "translator.h"
 
+class Activation : public QObject {
+    Q_OBJECT
+    Q_CLASSINFO("D-Bus Interface", "org.omarchy.Gitweet")
+
+public slots:
+    void activate() {
+        for (auto *window : QGuiApplication::topLevelWindows()) {
+            if (window->type() == Qt::Window) {
+                window->show();
+                window->requestActivate();
+                return;
+            }
+        }
+    }
+};
+
 int main(int argc, char *argv[]) {
     QGuiApplication app(argc, argv);
     app.setApplicationName("gitweet");
-    app.setApplicationVersion("0.1.0");
+    app.setApplicationVersion("0.2.0");
 
     // Matches the window to gitweet.desktop, so the compositor (Wayland app_id)
     // and the launcher pick up the installed icon. The compiled-in copy covers
     // a run from build/, and needs qt6-svg's icon engine.
     app.setDesktopFileName("gitweet");
     app.setWindowIcon(QIcon::fromTheme("gitweet", QIcon(":/gitweet.svg")));
+
+    // A second launcher invocation returns to the existing draft. Offscreen
+    // captures always run independently with their own temporary data directory.
+    Activation activation;
+    auto bus = QDBusConnection::sessionBus();
+    const QString service = "org.omarchy.Gitweet";
+    if (bus.isConnected() && qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT")) {
+        bus.registerObject("/Gitweet", &activation, QDBusConnection::ExportAllSlots);
+        if (!bus.registerService(service)) {
+            bus.send(QDBusMessage::createMethodCall(service, "/Gitweet", service, "activate"));
+            return 0;
+        }
+    }
 
     QQuickStyle::setStyle("Material");
 
@@ -41,7 +72,7 @@ int main(int argc, char *argv[]) {
     PostHighlighter::registerType();
     QObject::connect(&translator, &Translator::changed, &backend, &Backend::retranslate);
     QObject::connect(&backend, &Backend::openRequested, &backend, [&backend](const QUrl &url) {
-        if (!QDesktopServices::openUrl(url))
+        if (!qEnvironmentVariableIsEmpty("OMARCHY_LOOK_SCREENSHOT") || !QDesktopServices::openUrl(url))
             backend.reportOpenFailure();
     });
 
@@ -85,3 +116,5 @@ int main(int argc, char *argv[]) {
 
     return app.exec();
 }
+
+#include "main.moc"

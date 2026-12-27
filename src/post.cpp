@@ -20,13 +20,6 @@ QString plain(QString text) {
     return text.toCaseFolded();
 }
 
-QString shorten(const QString &text, int limit) {
-    if (text.size() <= limit)
-        return text;
-    const qsizetype space = text.lastIndexOf(' ', limit - 1);
-    return text.left(space > limit / 2 ? space : limit - 1) + QChar(0x2026);
-}
-
 QString counted(int count, const QString &one, const QString &many) {
     return QString::number(count) + ' ' + (count == 1 ? one : many);
 }
@@ -88,8 +81,12 @@ int Post::score(const Activity &item) {
 }
 
 const QRegularExpression &Post::links() {
+    // Keep enclosing parentheses and sentence punctuation out of the link.
+    // Balanced parentheses inside a path are part of the address.
     static const QRegularExpression link(
-        "https?://[^\\s]+|\\b(?:[a-z0-9-]+\\.)+(?:com|org|net|io|dev|app|ai|co|sh|me|gg|xyz)\\b(?:/[^\\s]*)?",
+        R"re((?:https?://(?:[\p{L}\p{N}-]+\.)+[\p{L}\p{N}-]+|)re"
+        R"re((?<![\w@./-])(?:[a-z0-9-]+\.)+(?:com|org|net|io|dev|app|ai|co|sh|me|gg|xyz)\b))re"
+        R"re((?::\d+)?(?:[/?#](?:\([^\s()]*\)|[^\s()<>"“”])*(?<![.,;:!?'…’、。，！？\]}]))?)re",
         QRegularExpression::CaseInsensitiveOption);
     return link;
 }
@@ -112,6 +109,25 @@ qsizetype Post::fitting(const QString &text, int limit) {
         return limit >= 0;
     });
     return fits;
+}
+
+QString Post::bounded(const QString &text, int limit) {
+    if (fitting(text, limit) == text.size())
+        return text;
+    const QString ellipsis = QStringLiteral("…");
+    const int budget = limit - length(ellipsis);
+    if (budget < 0)
+        return {};
+    const qsizetype cut = fitting(text, budget);
+    QString prefix = text.left(cut);
+    const qsizetype space = prefix.lastIndexOf(' ');
+    if (!text.at(cut).isSpace() && space > prefix.size() / 2 && prefix.size() - space < 20)
+        prefix.truncate(space);
+    prefix = prefix.trimmed();
+    // Cutting after ".dev" in a longer word can turn it into a bare link.
+    for (auto end = fitting(prefix, budget); end < prefix.size(); end = fitting(prefix, budget))
+        prefix.truncate(end);
+    return prefix.trimmed() + ellipsis;
 }
 
 QString Post::cleanTitle(const QString &message) {
@@ -193,33 +209,35 @@ QString Post::compose(const QList<Activity> &items, const QString &style, const 
     const QString main = best.first().repo;
     const QString time = when(from, to, today);
 
-    // The link goes with what the post leads with. A private repository's address is useless to readers, and says it exists.
+    // A public project farther down the list is no substitute for a private lead.
+    const Activity &top = best.first();
     QString footer;
-    if (link) {
-        const auto target = std::find_if(best.begin(), best.end(), [](const Activity &item) { return !item.isPrivate; });
-        if (target != best.end())
-            footer = "\n\n" + (best.size() == 1 && target->kind != "commit" ? target->url : target->repoUrl);
+    if (link && !top.isPrivate) {
+        const QString url = best.size() == 1 && top.kind != "commit" ? top.url : top.repoUrl;
+        if (!url.isEmpty() && length(url) < Limit - 2)
+            footer = "\n\n" + url;
     }
+    const int budget = Limit - length(footer);
 
     const auto headline = [](const Activity &item, int limit) {
         if (item.kind == "release") {
             // Many releases are already named after their project.
             const QString name = shortName(item.repo);
             const QString title = plain(item.title).contains(plain(name)) ? item.title : name + ' ' + item.title;
-            return shorten(title, limit - 7) + " is out";
+            return bounded(title, limit - 7) + " is out";
         }
         if (item.kind == "repo")
-            return shorten("Started " + shortName(item.repo)
+            return bounded("Started " + shortName(item.repo)
                                + (item.title == shortName(item.repo) ? QString() : ": " + item.title), limit);
-        return shorten(item.title, limit);
+        return bounded(item.title, limit);
     };
 
     if (style == "short") {
-        const Activity &top = best.first();
-        QString text = headline(top, 200);
+        QString prefix;
         if (top.kind != "release" && top.kind != "repo")
-            text = "New in " + shortName(top.repo) + ": " + text;
-        return text + footer;
+            prefix = "New in " + shortName(top.repo) + ": ";
+        const int available = std::min(200, budget - length(prefix));
+        return bounded(prefix + headline(top, available), budget) + footer;
     }
 
     if (style == "numbers") {
@@ -245,7 +263,7 @@ QString Post::compose(const QList<Activity> &items, const QString &style, const 
         const QString highlight = "\n\nHighlight: " + headline(best.first(), 110);
         if (length(text + highlight + footer) <= Limit)
             text += highlight;
-        return text + footer;
+        return bounded(text, budget) + footer;
     }
 
     QString text = "Shipped " + time + (repos.size() == 1 ? " in " + shortName(main) : QString()) + ":\n";
@@ -263,5 +281,5 @@ QString Post::compose(const QList<Activity> &items, const QString &style, const 
     }
     if (shown < best.size())
         text += QString("\n+ %1 more").arg(best.size() - shown);
-    return text + footer;
+    return bounded(text, budget) + footer;
 }

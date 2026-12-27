@@ -31,6 +31,11 @@ target_link_libraries(gitweet_tests PRIVATE gitweet_core Qt6::Test)
 add_test(NAME gitweet_tests COMMAND gitweet_tests)
 set_tests_properties(gitweet_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
 
+add_executable(content_tests tests/content_tests.cpp)
+target_link_libraries(content_tests PRIVATE gitweet_core Qt6::Test)
+add_test(NAME content_tests COMMAND content_tests)
+set_tests_properties(content_tests PROPERTIES ENVIRONMENT QT_QPA_PLATFORM=offscreen)
+
 # `cmake --install build --prefix ~/.local` puts the app in the launcher
 # before it is packaged; a package installs the same files under /usr.
 include(GNUInstallDirs)
