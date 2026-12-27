@@ -91,6 +91,9 @@ Backend::Backend(const Setup &setup, QObject *parent) : QObject(parent), m_setup
     m_saveTimer.setInterval(500);
     connect(&m_saveTimer, &QTimer::timeout, this, &Backend::save);
 
+    connect(this, &Backend::selectionChanged, this, &Backend::draftOutdatedChanged);
+    connect(this, &Backend::draftChanged, this, &Backend::draftOutdatedChanged);
+
     load();
 
     // The map from last time shows at once, while GitHub is asked again.
@@ -496,7 +499,26 @@ void Backend::write() {
     }
     if (m_problem == NothingTicked)
         fail(None);
+    suggest(text, selection());
+}
+
+void Backend::suggest(QString text, const Span &about) {
+    // As the editor will hand it back, so setDraft() knows it again.
+    text.replace("\r\n", "\n").replace(QChar(QChar::Nbsp), ' ');
+    if (!m_draft.isEmpty())
+        m_draftsAbout.insert(m_draft, m_draftAbout);
+    m_draftsAbout.insert(text, about);
     emit suggested(text);
+}
+
+bool Backend::draftOutdated() const {
+    return !m_draft.trimmed().isEmpty() && m_draftAbout.from.isValid() && m_from >= 0 && m_draftAbout != selection();
+}
+
+void Backend::keepDraft() {
+    m_draftAbout = selection();
+    emit draftOutdatedChanged();
+    saveSoon();
 }
 
 void Backend::writeWithClaude() {
@@ -533,7 +555,7 @@ void Backend::writeWithClaude() {
     run(m_setup.claude,
         {"-p", "--safe-mode", "--tools", "", "--no-session-persistence", "--model", "sonnet", "--system-prompt",
          ClaudePrompt},
-        QJsonDocument(input).toJson(), ClaudeTimeout, [this](const Result &result) {
+        QJsonDocument(input).toJson(), ClaudeTimeout, [this, about = selection()](const Result &result) {
             m_writing = false;
             emit busyChanged();
             const QString text = QString::fromUtf8(result.output).trimmed();
@@ -546,7 +568,8 @@ void Backend::writeWithClaude() {
                                                            : tr("the request took too long"));
             } else {
                 fail(None);
-                emit suggested(text);
+                // The days may have changed while Claude was writing.
+                suggest(text, about);
             }
         });
 }
@@ -581,6 +604,10 @@ void Backend::setDraft(const QString &draft) {
     if (draft == m_draft)
         return;
     m_draft = draft;
+    if (const auto known = m_draftsAbout.constFind(draft); known != m_draftsAbout.constEnd())
+        m_draftAbout = *known;
+    else if (draft.isEmpty())
+        m_draftAbout = {};
     emit draftChanged();
     saveSoon();
 }
@@ -639,6 +666,8 @@ void Backend::load() {
     }
     const QJsonObject saved = document.object();
     m_draft = saved["draft"].toString();
+    m_draftAbout = {QDate::fromString(saved["draftFrom"].toString(), Qt::ISODate),
+                    QDate::fromString(saved["draftTo"].toString(), Qt::ISODate)};
     m_style = saved["style"].toString(m_style);
     m_showPrivate = saved["showPrivate"].toBool(m_showPrivate);
     m_includeLink = saved["includeLink"].toBool(m_includeLink);
@@ -654,6 +683,8 @@ void Backend::save() {
     QSaveFile file(m_setup.dataDirectory + "/gitweet.json");
     file.setDirectWriteFallback(false);
     const QJsonObject saved{{"draft", m_draft},           {"style", m_style},
+                            {"draftFrom", m_draftAbout.from.toString(Qt::ISODate)},
+                            {"draftTo", m_draftAbout.to.toString(Qt::ISODate)},
                             {"showPrivate", m_showPrivate}, {"includeLink", m_includeLink},
                             {"attachMap", m_attachMap},     {"history", m_history}};
     if (!file.open(QIODevice::WriteOnly) || file.write(QJsonDocument(saved).toJson()) < 0 || !file.commit())

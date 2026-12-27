@@ -7,7 +7,7 @@ ApplicationWindow {
     id: win
     width: 1180
     height: 820
-    minimumWidth: 760
+    minimumWidth: 720
     minimumHeight: 600
     visible: true
     title: "Gitweet"
@@ -99,10 +99,17 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 spacing: 8
                 Label {
+                    id: total
                     objectName: "total"
                     Layout.fillWidth: true
-                    text: qsTr("%Ln contributions in the last year", "", backend.total)
-                          + (backend.streak > 1 ? "  ·  " + qsTr("%Ln days in a row", "", backend.streak) : "")
+                    readonly property string year: qsTr("%Ln contributions in the last year", "", backend.total)
+                    // The streak shows only where all of it fits.
+                    text: backend.streak > 1 && both.advanceWidth < width ? both.text : year
+                    TextMetrics {
+                        id: both
+                        font: total.font
+                        text: total.year + "  ·  " + qsTr("%Ln days in a row", "", backend.streak)
+                    }
                     font.pixelSize: 16
                     font.bold: true
                     elide: Text.ElideRight
@@ -173,6 +180,7 @@ ApplicationWindow {
                 }
                 Composer {
                     id: composer
+                    objectName: "composer"
                     Layout.preferredWidth: 1
                     Layout.fillWidth: true
                     Layout.fillHeight: true

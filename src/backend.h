@@ -36,6 +36,7 @@ class Backend : public QObject {
     Q_PROPERTY(QString error READ error NOTIFY errorChanged)
     Q_PROPERTY(QString draft READ draft WRITE setDraft NOTIFY draftChanged)
     Q_PROPERTY(int draftLength READ draftLength NOTIFY draftChanged)
+    Q_PROPERTY(bool draftOutdated READ draftOutdated NOTIFY draftOutdatedChanged)
     Q_PROPERTY(int limit READ limit CONSTANT)
     Q_PROPERTY(QString style READ style WRITE setStyle NOTIFY settingsChanged)
     Q_PROPERTY(bool showPrivate READ showPrivate WRITE setShowPrivate NOTIFY settingsChanged)
@@ -72,6 +73,8 @@ public:
     QString draft() const { return m_draft; }
     void setDraft(const QString &draft);
     int draftLength() const { return Post::length(m_draft); }
+    // The draft was written about other days than the ones selected now.
+    bool draftOutdated() const;
     int limit() const { return Post::Limit; }
     QString style() const { return m_style; }
     void setStyle(const QString &style);
@@ -90,6 +93,8 @@ public:
     Q_INVOKABLE void selectLast(int days);
     Q_INVOKABLE void write();
     Q_INVOKABLE void writeWithClaude();
+    // The draft is fine for the days selected now.
+    Q_INVOKABLE void keepDraft();
     Q_INVOKABLE void copyDraft();
     // Opens the draft in X's own composer, where the user has the last word.
     Q_INVOKABLE void post();
@@ -106,6 +111,7 @@ signals:
     void busyChanged();
     void errorChanged();
     void draftChanged();
+    void draftOutdatedChanged();
     void settingsChanged();
     void historyChanged();
     // A new draft for the editor, which puts it in as an undoable edit.
@@ -123,6 +129,10 @@ private:
         QList<Activity> items;
         int commitTotal = 0, commitsShown = 0;
     };
+    struct Span {
+        QDate from, to;
+        bool operator==(const Span &) const = default;
+    };
     using Done = std::function<void(const Result &)>;
 
     void run(const QString &program, const QStringList &arguments, const QByteArray &input, int timeout, const Done &done);
@@ -137,6 +147,8 @@ private:
     void clearActivity();
     QString activityKey() const;
     QDate dateAt(int index) const;
+    Span selection() const { return {dateAt(m_from), dateAt(m_to)}; }
+    void suggest(QString text, const Span &about);
     void load();
     void save();
     void saveSoon();
@@ -161,6 +173,10 @@ private:
     Problem m_problem = None;
     QString m_problemDetail;
     QString m_draft, m_style = "shipped";
+    // The days the draft is about, unknown for one the user wrote alone.
+    Span m_draftAbout;
+    // The same for drafts since replaced, which undo can bring back.
+    QHash<QString, Span> m_draftsAbout;
     bool m_showPrivate = false, m_includeLink = true, m_attachMap = true;
     QJsonArray m_history;
     QTimer m_debounce, m_saveTimer;

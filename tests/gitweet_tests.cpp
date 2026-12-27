@@ -379,6 +379,58 @@ private slots:
         QVERIFY(again.history().isEmpty());
     }
 
+    void aDraftKnowsWhichDaysItIsAbout() {
+        QTemporaryDir dir;
+        QVERIFY(script(dir.filePath("claude"), "sleep 0.5\necho 'From Claude.'\n"));
+        {
+            Backend backend(fakeSetup(dir));
+            // As the editor does it: emptied, then filled.
+            connect(&backend, &Backend::suggested, &backend, [&](const QString &text) {
+                backend.setDraft("");
+                backend.setDraft(text);
+            });
+            backend.refresh();
+            QTRY_VERIFY(backend.activity()->count() > 0);
+            backend.setDraft("My own words");
+            backend.selectLast(7);
+            QVERIFY(!backend.draftOutdated());
+
+            backend.write();
+            QTRY_VERIFY(backend.draft().startsWith("Shipped this week"));
+            QVERIFY(!backend.draftOutdated());
+            backend.setDraft(backend.draft() + " Edited.");
+            const QString week = backend.draft();
+            backend.selectLast(1);
+            QVERIFY(backend.draftOutdated());
+            backend.selectLast(7);
+            QVERIFY(!backend.draftOutdated());
+
+            // Undo brings back the older draft, and what it was about.
+            backend.selectLast(1);
+            backend.write();
+            QTRY_VERIFY(backend.draft().startsWith("Shipped today"));
+            QVERIFY(!backend.draftOutdated());
+            backend.setDraft("");
+            backend.setDraft(week);
+            QVERIFY(backend.draftOutdated());
+            backend.keepDraft();
+            QVERIFY(!backend.draftOutdated());
+
+            // Days picked while Claude writes aren't the ones it was asked about.
+            QTRY_VERIFY(!backend.activityLoading());
+            backend.writeWithClaude();
+            QVERIFY(backend.writing());
+            backend.selectLast(7);
+            QTRY_COMPARE(backend.draft(), QString("From Claude."));
+            QVERIFY(backend.draftOutdated());
+        }
+        // The next start selects today, which is what this one is about.
+        Backend again(fakeSetup(dir));
+        QVERIFY(!again.draftOutdated());
+        again.selectLast(7);
+        QVERIFY(again.draftOutdated());
+    }
+
     void aDamagedFileIsPutAside() {
         QTemporaryDir dir;
         QVERIFY(QDir(dir.path()).mkpath("data"));
@@ -678,6 +730,33 @@ private slots:
         QVERIFY(button);
         QCOMPARE(button->property("contentItem").value<QQuickItem *>()->property("color").value<QColor>(),
                  theme.accentForeground());
+
+        // Other days than the draft's: the window says so, and writes a new one when asked.
+        QTest::keyClick(window, Qt::Key_1);
+        QTRY_VERIFY(!backend.activityLoading());
+        QTest::keyClick(window, Qt::Key_Space);
+        auto *outdated = item(window->contentItem(), "outdated");
+        QVERIFY(outdated && !outdated->isVisible());
+        QTest::keyClick(window, Qt::Key_2);
+        QVERIFY(outdated->isVisible());
+        QTRY_VERIFY(!backend.activityLoading());
+
+        // Beside another window everything still fits, also after having been wide.
+        auto *composer = item(window->contentItem(), "composer");
+        auto *card = item(window->contentItem(), "card");
+        auto *redraft = item(window->contentItem(), "redraft");
+        for (const int width : {1500, 900, 749, 720}) {
+            window->resize(width, 814);
+            QTRY_COMPARE(window->contentItem()->width(), width);
+            for (QQuickItem *part : {button, item(window->contentItem(), "mapChip"), card, redraft, editor}) {
+                const auto right = [&] { return part->mapToItem(composer, QPointF(part->width(), 0)).x(); };
+                QTRY_VERIFY2(right() <= composer->width(),
+                             qPrintable(QString("%1 at %2: %3").arg(part->objectName()).arg(width).arg(right())));
+            }
+        }
+        QTest::mouseClick(window, Qt::LeftButton, {}, redraft->mapToScene(QPointF(10, 10)).toPoint());
+        QTRY_VERIFY2(backend.draft().startsWith("Tidepool 1.2 is out"), qPrintable(backend.draft()));
+        QVERIFY(!outdated->isVisible());
 
         auto *history = window->findChild<QObject *>("historyPopup");
         QTest::keyClick(window, Qt::Key_H);

@@ -39,6 +39,7 @@ Rectangle {
         spacing: 12
 
         Flow {
+            id: options
             Layout.fillWidth: true
             spacing: 8
             Repeater {
@@ -63,6 +64,34 @@ Rectangle {
                 hint: qsTr("Copy the map when posting, ready to paste into X")
                 on: backend.attachMap
                 onClicked: backend.attachMap = !backend.attachMap
+            }
+        }
+
+        // The picture follows the map at once; the text waits to be asked, as it may have been edited.
+        Rectangle {
+            id: outdated
+            objectName: "outdated"
+            Layout.fillWidth: true
+            Layout.preferredHeight: 44
+            visible: backend.draftOutdated
+            radius: theme.radius
+            color: Qt.alpha(theme.colors.yellow, 0.12)
+            border.color: Qt.alpha(theme.colors.yellow, 0.6)
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 12
+                anchors.rightMargin: 8
+                spacing: 8
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("This draft is about other days.")
+                    font.pixelSize: 12
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                }
+                ToggleChip { text: qsTr("Keep"); onClicked: backend.keepDraft() }
+                ToggleChip { objectName: "redraft"; text: qsTr("Redraft"); on: true; onClicked: backend.write() }
             }
         }
 
@@ -161,8 +190,10 @@ Rectangle {
                 MapCard {
                     id: mapCard
                     objectName: "card"
-                    // As wide as the post, unless that leaves no room to write.
-                    readonly property real fit: Math.min(parent.width, Math.max(0, composer.height - 385) * 16 / 9)
+                    // As wide as the post, unless that leaves no room to write. Measured from the
+                    // panel, as the column around it can't get narrower than the picture.
+                    readonly property real room: composer.height - 357 - options.height - (outdated.visible ? 56 : 0)
+                    readonly property real fit: Math.max(0, Math.min(composer.width - 88, room * 16 / 9))
                     Layout.preferredWidth: fit
                     Layout.preferredHeight: fit * 9 / 16
                     visible: backend.attachMap && fit > 160
