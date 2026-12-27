@@ -172,7 +172,8 @@ QMap<QString, bool> translatables(const QString &folder, QStringList *problems) 
 
 // A backend on made-up data, with its files in a temp directory.
 Backend::Setup fakeSetup(const QTemporaryDir &dir) {
-    return {QFINDTESTDATA("fake-gh"), dir.filePath("claude"), dir.filePath("data"), dir.filePath("cache"), false};
+    return {QFINDTESTDATA("fake-gh"), dir.filePath("claude"), dir.filePath("data"), dir.filePath("cache"),
+            false, dir.filePath("codex")};
 }
 
 bool script(const QString &path, const QByteArray &body) {
@@ -376,6 +377,119 @@ private slots:
         QTRY_VERIFY(missing.error().contains("github-cli"));
     }
 
+    void assistantRequestsNeverWaitForDifferentWork() {
+        QTemporaryDir dir;
+        const Backend::Setup setup = fakeSetup(dir);
+        const QByteArray record = "cat >> '" + dir.filePath("input").toUtf8() + "'\necho 'Unexpected draft'\n";
+        QVERIFY(script(setup.claude, record));
+        QVERIFY(script(setup.codex, record));
+        Backend backend(setup);
+        backend.refresh();
+        QTRY_VERIFY(backend.activity()->count() > 1);
+        backend.activity()->toggle(0);
+        backend.refresh();
+        QVERIFY(backend.loading());
+        backend.writeWithClaude();
+        QTRY_VERIFY(!backend.loading() && !backend.activityLoading());
+        QVERIFY(!backend.writing());
+        QVERIFY(!backend.activity()->items().first().selected);
+
+        backend.selectLast(7);
+        QVERIFY(backend.activityLoading());
+        backend.writeWithCodex();
+        backend.selectLast(1);
+        QTRY_VERIFY(!backend.activityLoading());
+        QVERIFY(!backend.writing());
+        QVERIFY(!QFile::exists(dir.filePath("input")));
+    }
+
+    void codexReceivesOnlyApprovedTitles() {
+        QTemporaryDir dir;
+        const Backend::Setup setup = fakeSetup(dir);
+        QVERIFY(script(setup.codex, "test -z \"$(ls -A)\" || exit 1\n"
+                                    "printf '%s\\n' \"$@\" > '" + dir.filePath("args").toUtf8() + "'\n"
+                                    "cat > '" + dir.filePath("input").toUtf8() + "'\necho 'Faster lookup.'\n"));
+        Backend backend(setup);
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        const QString title = "Speed up \"find\" for café names";
+        backend.activity()->setItems({made("commit", "secret-plans", title, true)});
+        QVERIFY(backend.assistantTitles().isEmpty());
+        backend.activity()->toggle(0);
+        QCOMPARE(backend.assistantTitles(), QStringList{title});
+        backend.writeWithCodex();
+        QCOMPARE(backend.writingProvider(), QString("codex"));
+        QTRY_COMPARE(suggested.count(), 1);
+        QVERIFY(backend.writingProvider().isEmpty());
+        QCOMPARE(suggested.first().first().toString(), QString("Faster lookup."));
+        QFile input(dir.filePath("input")), args(dir.filePath("args"));
+        QVERIFY(input.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(input.readAll()).array(), QJsonArray{title});
+        QVERIFY(args.open(QIODevice::ReadOnly));
+        const QByteArray flags = args.readAll();
+        QVERIFY(flags.startsWith("exec\n"));
+        QVERIFY(flags.contains("--ephemeral\n"));
+        QVERIFY(flags.contains("--ignore-user-config\n"));
+        QVERIFY(flags.contains("--skip-git-repo-check\n"));
+        QVERIFY(flags.contains("--sandbox\nread-only\n"));
+        QVERIFY(flags.contains("--web-search\ndisabled\n"));
+        QVERIFY(flags.contains("--disable\nshell_tool\n"));
+        QVERIFY(!flags.contains("secret-plans") && !flags.contains(title.toUtf8()));
+    }
+
+    void lateRepliesDoNotReplaceNewWork() {
+        QTemporaryDir dir;
+        const Backend::Setup setup = fakeSetup(dir);
+        QVERIFY(script(setup.codex, "sleep 0.05\necho 'Late reply'\n"));
+        Backend backend(setup);
+        backend.activity()->setItems({made("commit", "clock", "Faster lookup")});
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        backend.writeWithCodex();
+        backend.writeWithClaude();
+        QCOMPARE(backend.writingProvider(), QString("codex"));
+        backend.setDraft("My newer edit");
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(suggested.count(), 0);
+        QCOMPARE(backend.draft(), QString("My newer edit"));
+        QVERIFY(backend.alternative().startsWith("Late reply"));
+        backend.useAlternative();
+        QCOMPARE(suggested.count(), 1);
+        QVERIFY(backend.alternative().isEmpty());
+        suggested.clear();
+
+        // Returning to the same checked items should not revive the old request.
+        backend.writeWithCodex();
+        backend.activity()->toggle(0);
+        backend.activity()->toggle(0);
+        QTRY_VERIFY(!backend.writing());
+        QCOMPARE(suggested.count(), 0);
+        QVERIFY(backend.alternative().isEmpty());
+        QVERIFY(!backend.error().isEmpty());
+    }
+
+    void assistantRepliesFitWithALocalLinkAndErrorsStayPrivate() {
+        QTemporaryDir dir;
+        const Backend::Setup setup = fakeSetup(dir);
+        Backend backend(setup);
+        backend.activity()->setItems({made("commit", "clock", "Faster lookup")});
+        QSignalSpy suggested(&backend, &Backend::suggested);
+        backend.writeWithCodex();
+        QTRY_VERIFY(backend.error().contains("Codex CLI"));
+        QVERIFY(script(setup.codex, "echo 'sensitive CLI transcript' >&2\nexit 1\n"));
+        backend.writeWithCodex();
+        QTRY_VERIFY(!backend.writing());
+        QVERIFY(backend.error().contains("Codex"));
+        QVERIFY(!backend.error().contains("sensitive"));
+        QCOMPARE(suggested.count(), 0);
+
+        QVERIFY(script(setup.codex, "echo '" + QString(200, QChar(0x672c)).toUtf8() + "'\n"));
+        backend.writeWithCodex();
+        QTRY_COMPARE(suggested.count(), 1);
+        const QString text = suggested.first().first().toString();
+        QVERIFY(Post::length(text) <= Post::Limit);
+        QVERIFY(text.endsWith("\n\nhttps://github.com/ada/clock"));
+        QVERIFY(backend.error().isEmpty());
+    }
+
     void claudeGetsOnlyWhatIsTicked() {
         QTemporaryDir dir;
         QVERIFY(script(dir.filePath("claude"), "cat > '" + dir.filePath("input").toUtf8()
@@ -388,15 +502,14 @@ private slots:
         backend.writeWithClaude();
         QVERIFY(!backend.error().isEmpty());
         backend.activity()->toggle(0);
-        const QString ticked = backend.activity()->items()[0].title, other = backend.activity()->items()[1].title;
+        const Activity ticked = backend.activity()->items()[0];
         backend.writeWithClaude();
+        QCOMPARE(backend.writingProvider(), QString("claude"));
         QTRY_COMPARE(suggested.count(), 1);
-        QCOMPARE(suggested.first().first().toString(), QString("The tide clock knows the moon now."));
+        QCOMPARE(suggested.first().first().toString(), "The tide clock knows the moon now.\n\n" + ticked.repoUrl);
         QFile input(dir.filePath("input"));
         QVERIFY(input.open(QIODevice::ReadOnly));
-        const QString sent = input.readAll();
-        QVERIFY(sent.contains(ticked));
-        QVERIFY(!sent.contains(other));
+        QCOMPARE(QJsonDocument::fromJson(input.readAll()).array(), QJsonArray{ticked.title});
 
         QVERIFY(script(dir.filePath("claude"), "echo 'Usage limit reached'\nexit 1\n"));
         backend.writeWithClaude();
@@ -461,13 +574,17 @@ private slots:
             QVERIFY(backend.draftOutdated());
             backend.keepDraft();
             QVERIFY(!backend.draftOutdated());
+            backend.setDraft(week + "!");
+            backend.setDraft(week);
+            QVERIFY(!backend.draftOutdated());
 
-            // Days picked while Claude writes aren't the ones it was asked about.
+            // Switching days while Claude writes leaves the existing text unchanged.
             QTRY_VERIFY(!backend.activityLoading());
             backend.writeWithClaude();
             QVERIFY(backend.writing());
             backend.selectLast(7);
-            QTRY_COMPARE(backend.draft(), QString("From Claude."));
+            QTRY_VERIFY(!backend.writing());
+            QCOMPARE(backend.draft(), week);
             QVERIFY(backend.draftOutdated());
         }
         // The next start selects today, which is what this one is about.
@@ -475,6 +592,119 @@ private slots:
         QVERIFY(!again.draftOutdated());
         again.selectLast(7);
         QVERIFY(again.draftOutdated());
+    }
+
+    void staleWindowsCannotOverwriteMigratedDrafts() {
+        QTemporaryDir dir;
+        const auto setup = fakeSetup(dir);
+        QVERIFY(QDir().mkpath(setup.dataDirectory));
+        QVERIFY(write(setup.dataDirectory + "/gitweet.json", R"({"draft":"Old draft"})"));
+        Backend first(setup), second(setup);
+        QCOMPARE(first.draft(), "Old draft");
+        first.setDraft("New draft");
+        QVERIFY(first.flush());
+        QVERIFY(first.post());
+        second.setAttachMap(false);
+        QVERIFY(!second.flush());
+        const auto problem = second.error();
+        QVERIFY(!problem.isEmpty());
+        second.refresh();
+        QTRY_VERIFY(!second.loading());
+        QCOMPARE(second.error(), problem);
+        Backend again(setup);
+        QCOMPARE(again.draft(), "New draft");
+        QCOMPARE(again.history().size(), 1);
+        QVERIFY(again.attachMap());
+    }
+
+    void switchingGitHubAccountsIsolatesWork() {
+        QTemporaryDir dir;
+        auto setup = fakeSetup(dir);
+        const auto gh = "'" + setup.gh.toUtf8() + "' \"$@\"";
+        setup.gh = dir.filePath("gh");
+        QVERIFY(script(setup.gh, gh));
+        Backend backend(setup);
+        backend.refresh();
+        QTRY_VERIFY(backend.activity()->count() > 0);
+        backend.setDraft("First account");
+        backend.setShowPrivate(true);
+        QTRY_VERIFY(!backend.activityLoading());
+        QVERIFY(backend.post());
+        // A change of login between calendar refreshes can first be noticed
+        // in the activity response. Never combine it with the old calendar.
+        QVERIFY(script(setup.gh, gh + " | sed s/ada-example/other-example/g\n"));
+        backend.selectLast(7);
+        QTRY_COMPARE(backend.login(), "other-example");
+        QTRY_VERIFY(backend.activity()->count() > 0);
+        QVERIFY(backend.draft().isEmpty());
+        QVERIFY(backend.history().isEmpty());
+        QVERIFY(!backend.showPrivate());
+        for (const auto &row : backend.activity()->items())
+            QVERIFY(row.repo.startsWith("other-example/"));
+        backend.setDraft("Second account");
+        QVERIFY(backend.flush());
+        QVERIFY(script(setup.gh, gh));
+        backend.refresh();
+        QTRY_COMPARE(backend.login(), "ada-example");
+        QVERIFY(backend.showPrivate());
+        QCOMPARE(backend.draft(), "First account");
+        QCOMPARE(backend.history().size(), 1);
+        QVERIFY(backend.flush());
+        Backend again(setup);
+        QCOMPARE(again.draft(), "First account");
+    }
+
+    void earlierDraftsRememberTheirDates() {
+        QTemporaryDir dir;
+        {
+            Backend backend(fakeSetup(dir));
+            backend.refresh();
+            QTRY_VERIFY(backend.activity()->count() > 0);
+            backend.selectLast(7);
+            backend.setDraft("A week of work");
+            backend.keepDraft();
+            backend.selectLast(1);
+            QVERIFY(backend.draftOutdated());
+            QVERIFY(backend.post());
+            backend.setDraft("");
+        }
+        Backend again(fakeSetup(dir));
+        connect(&again, &Backend::suggested, &again, &Backend::setDraft);
+        again.reuse(again.history().first().toMap());
+        QVERIFY(again.draftOutdated());
+        again.selectLast(7);
+        QVERIFY(!again.draftOutdated());
+    }
+
+    void invalidOrFailedHandoffsLeaveHistoryAlone() {
+        QTemporaryDir dir;
+        Backend backend(fakeSetup(dir));
+        QSignalSpy opened(&backend, &Backend::openRequested);
+        backend.setDraft(QString(281, 'x'));
+        QVERIFY(!backend.post());
+        QCOMPARE(opened.count(), 0);
+        backend.setDraft("Ready");
+        connect(&backend, &Backend::openRequested, &backend, [&] { backend.reportOpenFailure(); });
+        QVERIFY(!backend.post());
+        QCOMPARE(opened.count(), 1);
+        QVERIFY(!backend.error().isEmpty());
+        QVERIFY(backend.history().isEmpty());
+        QCOMPARE(backend.draft(), "Ready");
+    }
+
+    void fullYearIncludesItsFirstMorning() {
+        QTemporaryDir dir;
+        qputenv("FAKE_GH_LOG", dir.filePath("log").toUtf8());
+        Backend backend(fakeSetup(dir));
+        backend.refresh();
+        QTRY_VERIFY(backend.activity()->count() > 0);
+        backend.selectLast(365);
+        QTRY_VERIFY(!backend.activityLoading());
+        qunsetenv("FAKE_GH_LOG");
+        QFile log(dir.filePath("log"));
+        QVERIFY(log.open(QIODevice::ReadOnly));
+        const auto from = QDate::currentDate().addDays(-364).toString(Qt::ISODate).toUtf8();
+        QVERIFY(log.readAll().contains("author-date:" + from + "T00:00:00"));
     }
 
     void aDamagedFileIsPutAside() {
@@ -529,6 +759,16 @@ private slots:
         QCOMPARE(theme.foreground(), QColor("#202020"));
         QCOMPARE(theme.colors().value("red").value<QColor>(), QColor("#aa0000"));
         QVERIFY(theme.light());
+    }
+
+    void themeFollowsTheShellTextSize() {
+        QTemporaryDir dir;
+        QVERIFY(QDir(dir.path()).mkpath("theme"));
+        QVERIFY(write(dir.filePath("theme/shell.toml"), "[font]\nbase-size = 13\n"));
+        Theme theme(dir.path());
+        QCOMPARE(theme.textSize(), 13);
+        QVERIFY(write(dir.filePath("shell.toml"), "[font]\nbase-size = 16\n"));
+        QTRY_COMPARE(theme.textSize(), 16);
     }
 
     void themeAsksHyprlandAgainOnlyWhenItReloads() {
@@ -736,7 +976,6 @@ private slots:
         QTest::keyClick(window, Qt::Key_S);
         QVERIFY(editor->property("text").toString().startsWith("New in tidepool:"));
         QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
-        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
         QCOMPARE(backend.draft(), draft);
 
         // While typing, the single keys are letters.
@@ -777,6 +1016,12 @@ private slots:
         QTest::mouseRelease(window, Qt::LeftButton, {}, square(110));
         QCOMPARE(backend.from(), 100);
         QCOMPARE(backend.to(), 110);
+        QTest::keyClick(window, Qt::Key_1);
+        QTest::keyClick(window, Qt::Key_E);
+        QTest::mouseClick(window, Qt::LeftButton, Qt::ShiftModifier, square(last - 1));
+        QCOMPARE(backend.from(), last - 1);
+        QCOMPARE(backend.to(), last);
+        QVERIFY(!editor->hasActiveFocus());
 
         // The caption reads on the button: the window's own color on its text color.
         auto *button = item(window->contentItem(), "postButton");
@@ -813,7 +1058,14 @@ private slots:
 
         // The picture's own button takes it off, and the one under the post puts it back.
         const auto click = [&](QQuickItem *part) {
+            QVERIFY(part && part->isVisible());
             QTest::mouseClick(window, Qt::LeftButton, {}, part->mapToScene(QPointF(part->width() / 2, part->height() / 2)).toPoint());
+        };
+        const auto screenshot = [&](const QString &name) {
+            if (const QString folder = qEnvironmentVariable("GITWEET_TEST_SCREENSHOTS"); !folder.isEmpty()) {
+                QTest::qWait(150);
+                QVERIFY(window->grabWindow().save(folder + '/' + name + ".png"));
+            }
         };
         click(item(window->contentItem(), "removeCard"));
         QVERIFY(!backend.attachMap() && !card->isVisible());
@@ -835,6 +1087,7 @@ private slots:
         QVERIFY(styles);
         click(item(window->contentItem(), "stylePill"));
         QTRY_VERIFY(styles->property("opened").toBool());
+        screenshot("styles");
         QTest::keyClick(window, Qt::Key_P);
         QVERIFY(!backend.showPrivate());
         QTest::keyClick(window, Qt::Key_Escape);
@@ -843,6 +1096,7 @@ private slots:
         auto *history = window->findChild<QObject *>("historyPopup");
         QTest::keyClick(window, Qt::Key_H);
         QTRY_VERIFY(history->property("opened").toBool());
+        screenshot("history");
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!history->property("visible").toBool());
 
@@ -852,6 +1106,105 @@ private slots:
         // A Material popup animates out: `opened` drops at once, `visible` after.
         QTest::keyClick(window, Qt::Key_Escape);
         QTRY_VERIFY(!help->property("visible").toBool());
+
+        QTest::keyClick(window, Qt::Key_1);
+        QTRY_VERIFY(!backend.activityLoading());
+        auto *list = item(window->contentItem(), "activity");
+        QVERIFY(list);
+        QTest::keyClick(window, Qt::Key_F);
+        QVERIFY(list->hasActiveFocus());
+        const int selected = backend.activity()->selectedCount();
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(backend.activity()->selectedCount(), selected - 1);
+        QTest::keyClick(window, Qt::Key_Space);
+        QCOMPARE(backend.activity()->selectedCount(), selected);
+        QTest::keyClick(window, Qt::Key_Space, Qt::ShiftModifier);
+        QCOMPARE(backend.activity()->selectedCount(), 0);
+        QTest::keyClick(window, Qt::Key_Space, Qt::ShiftModifier);
+        QCOMPARE(backend.activity()->selectedCount(), selected);
+        QTest::keyClick(window, Qt::Key_Escape);
+        QVERIFY(!list->hasActiveFocus());
+
+        const QByteArray record = "cat > '" + dir.filePath("request").toUtf8() + "'\n";
+        QVERIFY(script(setup.codex, record + "echo 'Codex result'\n"));
+        QVERIFY(script(setup.claude, record + "echo 'Claude result'\n"));
+        QTest::keyClick(window, Qt::Key_D);
+        QTRY_VERIFY(backend.draft().startsWith("Codex result"));
+        click(item(window->contentItem(), "claudeButton"));
+        QTRY_VERIFY(backend.draft().startsWith("Claude result"));
+        QVERIFY(script(setup.codex, "sleep 0.1\necho 'A later result'\n"));
+        QTest::keyClick(window, Qt::Key_D);
+        QVERIFY(backend.writing());
+        editor->setProperty("text", "My own edits");
+        QTRY_VERIFY(!backend.alternative().isEmpty());
+        QCOMPARE(backend.draft(), "My own edits");
+        auto *approval = window->findChild<QObject *>("confirmPrivate");
+        QVERIFY(approval);
+        QTRY_VERIFY(item(window->contentItem(), "reviewReply")->isVisible());
+        QTest::qWait(30);
+        click(item(window->contentItem(), "reviewReply"));
+        QTRY_VERIFY(approval->property("opened").toBool());
+        screenshot("later");
+        click(item(window->contentItem(), "confirmSend"));
+        QTRY_VERIFY(backend.draft().startsWith("A later result"));
+        QTRY_VERIFY(!approval->property("visible").toBool());
+        QTest::keyClick(window, Qt::Key_Z, Qt::ControlModifier);
+        QCOMPARE(backend.draft(), "My own edits");
+        QVERIFY(script(setup.codex, record + "echo 'Codex result'\n"));
+        QTest::keyClick(window, Qt::Key_P);
+        QTRY_VERIFY(!backend.activityLoading());
+        for (int i = 0; i < backend.activity()->count(); ++i)
+            if (backend.activity()->items().at(i).isPrivate)
+                backend.activity()->toggle(i);
+        QCOMPARE(backend.activity()->selectedPrivateCount(), 1);
+        QTest::keyClick(window, Qt::Key_D);
+        QTRY_VERIFY(approval->property("opened").toBool());
+        screenshot("approval");
+        QVERIFY(!backend.writing());
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!approval->property("visible").toBool());
+        QCOMPARE(backend.draft(), "My own edits");
+        click(item(window->contentItem(), "codexButton"));
+        QTRY_VERIFY(approval->property("opened").toBool());
+        click(item(window->contentItem(), "confirmSend"));
+        QTRY_VERIFY(backend.draft().startsWith("Codex result"));
+        QFile request(dir.filePath("request"));
+        QVERIFY(request.open(QIODevice::ReadOnly));
+        QCOMPARE(QJsonDocument::fromJson(request.readAll()).array(), QJsonArray::fromStringList(backend.assistantTitles()));
+        QTRY_VERIFY(!approval->property("visible").toBool());
+
+        window->resize(720, 600);
+        backend.setAttachMap(true);
+        auto *preview = window->findChild<QObject *>("mapPreview");
+        QVERIFY(preview);
+        QTRY_VERIFY(item(window->contentItem(), "previewMap")->isVisible());
+        click(item(window->contentItem(), "previewMap"));
+        QTRY_VERIFY(preview->property("opened").toBool());
+        screenshot("preview");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!preview->property("visible").toBool());
+
+        // The editor, button and keyboard must agree on the same length limit.
+        editor->setProperty("text", QString(281, 'x'));
+        QVERIFY(!button->isEnabled());
+        QTest::keyClick(window, Qt::Key_Return, Qt::ControlModifier);
+        QCOMPARE(opened.count(), 1);
+        editor->setProperty("text", "Keep this draft");
+        QVERIFY(button->isEnabled());
+
+        // Simulate a simultaneous writer while the editor has pending changes.
+        QVERIFY(write(setup.dataDirectory + "/gitweet.json", R"({"draft":"Another window"})"));
+        auto *unsaved = window->findChild<QObject *>("unsaved");
+        QVERIFY(unsaved);
+        QTest::keyClick(window, Qt::Key_W, Qt::ControlModifier);
+        QTRY_VERIFY(unsaved->property("opened").toBool());
+        screenshot("unsaved");
+        QTest::keyClick(window, Qt::Key_Escape);
+        QTRY_VERIFY(!unsaved->property("visible").toBool());
+        QVERIFY(window->isVisible());
+        QCOMPARE(backend.draft(), "Keep this draft");
+        Backend persisted(setup);
+        QCOMPARE(persisted.draft(), "Another window");
 
         QVERIFY2(warnings.isEmpty(), qPrintable(warnings.join('\n')));
         QCoreApplication::removeTranslator(&translator);

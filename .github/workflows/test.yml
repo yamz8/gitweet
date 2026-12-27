@@ -24,11 +24,18 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Install the package's dependencies
-        # The package lives in omarchy-pkgs, so its PKGBUILD is the one list of what the app needs and CI reads it rather than keeping a copy.
+        # Until the package lands, a missing recipe must not skip the test suite.
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/${{ github.event.repository.name }}/PKGBUILD" -o "$RUNNER_TEMP/PKGBUILD"
-          source "$RUNNER_TEMP/PKGBUILD"
-          deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+          recipe="$RUNNER_TEMP/PKGBUILD"
+          status=$(curl -sSL -o "$recipe" -w '%{http_code}' "https://raw.githubusercontent.com/omacom/omarchy-pkgs/master/pkgbuilds/gitweet/PKGBUILD")
+          case "$status" in
+            200)
+              source "$recipe"
+              deps=("${depends[@]}" "${makedepends[@]}" "${checkdepends[@]}")
+              ;;
+            404) deps=(qt6-base qt6-declarative qt6-svg python ttf-dejavu) ;;
+            *) echo "Could not read package recipe (HTTP $status)" >&2; exit 1 ;;
+          esac
           pacman -S --noconfirm --needed base-devel cmake dbus "${deps[@]%%[<>=]*}"
 
       - name: Set up a user and a locale like a desktop's

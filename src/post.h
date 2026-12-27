@@ -31,6 +31,9 @@ int length(const QString &text);
 // Where the text stops fitting in a limit, its end when all of it fits.
 qsizetype fitting(const QString &text, int limit);
 
+// Shortens generated text at a whole character or link, with room for an ellipsis.
+QString bounded(const QString &text, int limit = Limit);
+
 // What X makes a link of.
 const QRegularExpression &links();
 

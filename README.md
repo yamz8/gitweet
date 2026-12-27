@@ -4,48 +4,58 @@ See what you did on GitHub, and write the post about it.
 
 ![Gitweet showing a year of contributions, the work in the last week, and a draft post](share/screenshot.png)
 
-The top of the window is your contribution map. Pick a day or drag across several, and the commits, pull requests, releases, and new repositories from those days are listed below it. Tick what you want to talk about, and Gitweet drafts a post that fits in 280 characters, with a picture of the map to go with it.
+Pick a day on the contribution map or drag across several. Tick the commits, pull requests, issues, releases and new repositories you want to mention. Press **Space** to draft a post locally. Switch between *Shipped list*, *One thing* and *Numbers*, then edit the result. Gitweet highlights anything beyond its 280-character limit.
 
-Nothing is ever posted for you. *Post on X* opens X's own composer with the text filled in and the picture on the clipboard, so you paste it with Ctrl+V and press Post yourself.
+**Open in X** opens X's composer in your browser with the text filled in. If the map picture is on, Gitweet copies it to the clipboard. Paste it in X with **Ctrl+V**. Only you press Post.
 
 ## Setting up
 
-Gitweet reads GitHub through the `gh` command, so sign in once with `gh auth login`. It needs no X account keys.
+Gitweet reads GitHub through the GitHub CLI. Run `gh auth login` in a terminal, then click *Refresh*. You don't need X API keys.
 
-*Ask Claude* is optional and needs [Claude Code](https://claude.com/claude-code). It sends the titles you ticked, and nothing else, to Claude.
+To use *Ask Claude* or *Ask Codex*, install a recent version of [Claude Code](https://claude.com/claude-code) or [Codex CLI](https://github.com/openai/codex). Run `claude` or `codex` in a terminal to sign in, then restart Gitweet. Requests use your account with that provider. If you edit the text while an assistant writes, use *Review reply* to see its suggestion without losing your edits. Changing the selection or settings discards the suggestion.
 
-## Private work
+## What you share
 
-Private repositories are left out until you turn on *Private repos*. Even then their work starts unticked and is never linked to. The numbers on the map, and in its picture, are GitHub's own totals, which can count private work.
+- Gitweet sends the chosen assistant up to 60 titles from the ticked work. It adds no separate repository names, dates or URLs to the request. Anything in a title goes with it. Gitweet adds the optional public link locally.
+- *Private repos* starts off. Private work starts unticked, and *Tick public* skips it. If you select private work, Gitweet shows the titles for approval before sending them to an assistant. Review the draft for sensitive details before sharing.
+- The map and its picture use GitHub's own contribution totals, which can include private work. The checklist counts the items available to draft from.
 
 ## Shortcuts
 
+Press Esc to leave the editor and use single-key shortcuts again.
+
 | Key | Action |
 | --- | --- |
-| Space | Write a draft from what is ticked |
-| A | Ask Claude for a draft |
-| S | Switch the style of the draft |
-| E | Edit the post, and Esc to stop |
-| Ctrl+Enter | Open the post in X |
-| C | Copy the text |
-| I / Shift+I | Copy or save the map picture |
-| Ctrl+Z / Ctrl+Shift+Z | Undo and redo |
 | 1 / 2 / 3 | Today, last 7 days, last 30 days |
 | Arrow keys | Move over the map, with Shift to select more |
+| F / Esc | Enter or leave the activity list |
+| ↑ / ↓ in the list | Move between items |
+| Space / Shift+Space in the list | Toggle an item or its whole repository |
 | P | Show or hide private repos |
-| L / M | Link, or map picture, on or off |
-| H | Earlier posts |
-| R | Read GitHub again |
+| Space outside the list | Draft locally from the ticked work |
+| A / D | Ask Claude or Codex for a draft |
+| S | Switch style and redraft |
+| E / Esc | Start or stop editing |
+| Ctrl+Z / Ctrl+Shift+Z | Undo or redo |
+| L | Toggle the link for the next draft |
+| M | Toggle the map picture |
+| C | Copy the text |
+| I / Shift+I | Copy or save the map picture |
+| Ctrl+Enter | Open the draft in X |
+| H | Browse earlier posts and press Enter to reuse one |
+| R | Refresh GitHub activity |
 | ? | Show the shortcuts |
-| Q | Quit |
+| Q / Ctrl+Q / Ctrl+W | Quit |
 
 ## Good to know
 
-- GitHub's search finds commits on default branches only, so work on a branch shows up as its pull request.
-- The newest 300 commits of a selection are listed.
-- The draft, your settings, and earlier posts are kept in `~/.local/share/gitweet/gitweet.json`.
+- GitHub's commit search covers default branches. Gitweet lists up to the newest 300 commits in a selection and warns when GitHub returns partial results.
+- *Earlier posts* records drafts opened in X. Gitweet can't tell whether you published them. Reuse a draft from different dates and Gitweet offers to keep it or redraft for the selected days.
+- Gitweet saves drafts, settings and history per GitHub account in `~/.local/share/gitweet/gitweet.json`. After switching accounts in `gh`, refresh Gitweet.
 
 ## Building
+
+Use CMake, a C++20 compiler and Qt 6 with Qt Quick and SVG support. The offscreen tests use Python 3 and fake command-line tools.
 
 ```bash
 bin/build

@@ -10,10 +10,15 @@ Rectangle {
     id: composer
     property alias editor: field
     property alias card: mapCard
-    property alias choosing: styles.visible
+    readonly property bool choosing: styles.visible || review.visible || preview.visible
+    readonly property bool attached: backend.attachMap && backend.calendarReady
+    readonly property bool canAsk: backend.activity.selectedCount > 0 && !backend.writing && !backend.loading && !backend.activityLoading
+    readonly property bool narrow: width < Math.max(420 + (theme.textSize - 12) * 24,
+        stylePill.implicitWidth + draftAction.implicitWidth + claudeAction.implicitWidth + codexAction.implicitWidth + 58)
+    readonly property bool thumbnail: height < 460 || height - field.height < (narrow ? 345 : 305) + (outdated.visible ? 56 : 0)
     readonly property int remaining: backend.limit - backend.draftLength
     readonly property bool empty: backend.draft.trim() === ""
-    signal posted()
+    signal posted(bool withPicture)
     signal copied()
 
     color: theme.colors.lighter_background || Qt.tint(theme.background, Qt.alpha(theme.foreground, 0.05))
@@ -22,18 +27,42 @@ Rectangle {
 
     // Goes in through the document, so undo brings back what was there.
     function replace(text) {
-        field.remove(0, field.length)
-        field.insert(0, text)
+        highlighter.replaceText(text)
         field.cursorPosition = 0
         page.contentY = 0
     }
+    function switchAccount() {
+        field.text = backend.draft
+        highlighter.clearUndoHistory()
+        page.contentY = 0
+        preview.close()
+        review.close()
+    }
     function post() {
-        if (composer.empty)
+        if (!backend.canOpen || composer.choosing)
             return
-        if (backend.attachMap)
-            mapCard.copy()
-        backend.post()
-        composer.posted()
+        if (attached && !mapCard.copy())
+            return
+        if (backend.post())
+            composer.posted(attached)
+    }
+    function ask(provider) {
+        if (!canAsk)
+            return
+        if (backend.activity.selectedPrivateCount > 0) {
+            review.lateReply = false
+            review.provider = provider
+            review.titles = backend.assistantTitles()
+            review.open()
+        } else {
+            requestDraft(provider)
+        }
+    }
+    function requestDraft(provider) {
+        if (provider === "Codex")
+            backend.writeWithCodex()
+        else
+            backend.writeWithClaude()
     }
 
     component StyleChoice: MenuItem {
@@ -45,14 +74,14 @@ Rectangle {
             Label {
                 Layout.fillWidth: true
                 text: choice.text
-                font.pixelSize: 14
+                font.pixelSize: theme.textSize + 2
                 font.bold: choice.current
             }
             Label { text: "✓"; color: theme.accent; font.bold: true; opacity: choice.current ? 1 : 0 }
         }
     }
 
-    // Claude at work, along the top edge as X shows a post on its way.
+    // An assistant at work, along the top edge as X shows a post on its way.
     Rectangle {
         id: progress
         anchors.left: parent.left
@@ -78,51 +107,97 @@ Rectangle {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
+        anchors.margins: composer.narrow ? 12 : 16
         anchors.bottomMargin: 10
-        spacing: 12
+        spacing: composer.narrow ? 8 : 12
+
+        GridLayout {
+            Layout.fillWidth: true
+            columns: composer.narrow ? 1 : 2
+            columnSpacing: 4
+            rowSpacing: 4
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: 2
+                // Where X asks who can see the post, this asks what kind it is.
+                PillButton {
+                    id: stylePill
+                    Layout.alignment: Qt.AlignLeft
+                    Layout.fillWidth: false
+                    objectName: "stylePill"
+                    readonly property var names: ({ shipped: qsTr("Shipped list"), short: qsTr("One thing"), numbers: qsTr("Numbers") })
+                    text: names[backend.style] + "  ⌄"
+                    hint: qsTr("Switch the style of the draft")
+                    outlined: true
+                    onClicked: styles.visible ? styles.close() : styles.open()
+                    Menu {
+                        id: styles
+                        objectName: "styles"
+                        y: stylePill.height + 4
+                        width: Math.max(190, 15 * theme.textSize)
+                        background: Rectangle {
+                            color: theme.background
+                            border.color: Qt.alpha(theme.foreground, 0.22)
+                            radius: theme.radius
+                        }
+                        StyleChoice { text: stylePill.names.shipped; style: "shipped" }
+                        StyleChoice { text: stylePill.names.short; style: "short" }
+                        StyleChoice { text: stylePill.names.numbers; style: "numbers" }
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                PillButton {
+                    id: draftAction
+                    objectName: "writeButton"
+                    text: qsTr("Draft")
+                    enabled: backend.activity.selectedCount > 0 && !backend.activityLoading && !backend.loading
+                    hint: qsTr("Write a draft from what is ticked")
+                    onClicked: backend.write()
+                }
+            }
+            RowLayout {
+                Layout.fillWidth: composer.narrow
+                spacing: composer.narrow ? 8 : 2
+                PillButton {
+                    id: claudeAction
+                    objectName: "claudeButton"
+                    Layout.fillWidth: composer.narrow
+                    Layout.preferredWidth: composer.narrow ? 1 : implicitWidth
+                    outlined: composer.narrow
+                    text: backend.writingProvider === "claude" ? qsTr("Writing…") : qsTr("Ask Claude")
+                    hint: qsTr("Sends the ticked titles to Claude for a draft")
+                    enabled: composer.canAsk
+                    onClicked: composer.ask("Claude")
+                }
+                PillButton {
+                    id: codexAction
+                    objectName: "codexButton"
+                    Layout.fillWidth: composer.narrow
+                    Layout.preferredWidth: composer.narrow ? 1 : implicitWidth
+                    outlined: composer.narrow
+                    text: backend.writingProvider === "codex" ? qsTr("Writing…") : qsTr("Ask Codex")
+                    hint: qsTr("Sends the ticked titles to Codex for a draft")
+                    enabled: composer.canAsk
+                    onClicked: composer.ask("Codex")
+                }
+            }
+        }
 
         RowLayout {
             Layout.fillWidth: true
-            spacing: 2
-            // Where X asks who can see the post, this asks what kind it is.
+            visible: backend.alternative !== ""
             PillButton {
-                id: stylePill
-                objectName: "stylePill"
-                readonly property var names: ({ shipped: qsTr("Shipped list"), short: qsTr("One thing"), numbers: qsTr("Numbers") })
-                text: names[backend.style] + "  ⌄"
-                hint: qsTr("Switch the style of the draft")
+                objectName: "reviewReply"
+                text: qsTr("Review reply")
                 outlined: true
-                onClicked: styles.visible ? styles.close() : styles.open()
-                Menu {
-                    id: styles
-                    objectName: "styles"
-                    y: stylePill.height + 4
-                    width: 190
-                    background: Rectangle {
-                        color: theme.background
-                        border.color: Qt.alpha(theme.foreground, 0.22)
-                        radius: theme.radius
-                    }
-                    StyleChoice { text: stylePill.names.shipped; style: "shipped" }
-                    StyleChoice { text: stylePill.names.short; style: "short" }
-                    StyleChoice { text: stylePill.names.numbers; style: "numbers" }
+                onClicked: {
+                    review.lateReply = true
+                    review.titles = [backend.alternative]
+                    review.open()
                 }
             }
             Item { Layout.fillWidth: true }
-            PillButton {
-                objectName: "writeButton"
-                text: qsTr("Draft")
-                hint: qsTr("Write a draft from what is ticked")
-                onClicked: backend.write()
-            }
-            PillButton {
-                objectName: "claudeButton"
-                text: backend.writing ? qsTr("Writing…") : qsTr("Ask Claude")
-                hint: qsTr("Sends the ticked titles to Claude for a draft")
-                enabled: !backend.writing
-                onClicked: backend.writeWithClaude()
-            }
+            PillButton { text: qsTr("Dismiss"); onClicked: backend.dismissAlternative() }
         }
 
         // The picture follows the map at once; the text waits to be asked, as it may have been edited.
@@ -130,7 +205,7 @@ Rectangle {
             id: outdated
             objectName: "outdated"
             Layout.fillWidth: true
-            Layout.preferredHeight: 44
+            Layout.preferredHeight: Math.max(44, theme.textSize * 3 + 8)
             visible: backend.draftOutdated
             radius: theme.radius
             color: Qt.alpha(theme.colors.yellow, 0.12)
@@ -142,8 +217,14 @@ Rectangle {
                 spacing: 2
                 Label {
                     Layout.fillWidth: true
-                    text: qsTr("This draft is about other days.")
-                    font.pixelSize: 12
+                    text: {
+                        if (!translator.language || !backend.draftOutdated)
+                            return ""
+                        const first = backend.draftFrom.toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+                        const last = backend.draftTo.toLocaleDateString(Qt.locale(), Locale.ShortFormat)
+                        return qsTr("Draft for %1").arg(first === last ? first : first + " – " + last)
+                    }
+                    font.pixelSize: theme.textSize
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
@@ -159,6 +240,7 @@ Rectangle {
             spacing: 12
 
             Item {
+                visible: composer.width >= 390 && backend.login !== ""
                 Layout.preferredWidth: 40
                 Layout.preferredHeight: 40
                 Layout.alignment: Qt.AlignTop
@@ -183,7 +265,7 @@ Rectangle {
                 }
             }
 
-            // The text grows and the picture follows right under it, scrolling as one.
+            // On smaller windows the attachment stays accessible outside the scrolling editor.
             Flickable {
                 id: page
                 objectName: "page"
@@ -191,9 +273,18 @@ Rectangle {
                 Layout.fillHeight: true
                 clip: true
                 contentWidth: width
-                contentHeight: Math.max(height, mapCard.visible ? mapCard.y + mapCard.height : field.height)
+                contentHeight: Math.max(height, composer.attached && !composer.thumbnail ? mapCard.y + mapCard.height : field.height)
                 boundsBehavior: Flickable.StopAtBounds
-                ScrollBar.vertical: ScrollBar { }
+                ScrollBar.vertical: ScrollBar {
+                    id: editorScrollBar
+                    policy: page.contentHeight > page.height + 1 ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                    width: 6
+                    padding: 0
+                    contentItem: Rectangle {
+                        radius: 3
+                        color: Qt.alpha(theme.foreground, editorScrollBar.hovered || editorScrollBar.pressed ? 0.6 : 0.28)
+                    }
+                }
 
                 function follow(top, bottom) {
                     if (top < contentY)
@@ -220,7 +311,8 @@ Rectangle {
                     text: ""
                     wrapMode: TextArea.Wrap
                     textFormat: TextEdit.PlainText
-                    font.pixelSize: 18
+                    font.pixelSize: theme.textSize + (composer.narrow ? 4 : 6)
+                    Accessible.name: qsTr("Post text")
                     // Material sets each side by itself, so padding alone does nothing.
                     leftPadding: 0
                     rightPadding: 8
@@ -239,6 +331,7 @@ Rectangle {
                     Component.onCompleted: { text = backend.draft; ready = true }
 
                     PostHighlighter {
+                        id: highlighter
                         target: field.textDocument
                         link: theme.accent
                         excess: Qt.alpha(theme.colors.red, 0.4)
@@ -249,21 +342,23 @@ Rectangle {
                         visible: field.length === 0
                         topPadding: 7
                         text: qsTr("What did you ship?")
-                        font.pixelSize: 18
-                        opacity: 0.5
+                        width: field.width
+                        elide: Text.ElideRight
+                        font.pixelSize: field.font.pixelSize
+                        opacity: 0.88
                     }
                 }
 
                 MapCard {
                     id: mapCard
                     objectName: "card"
-                    // As wide as the post, or smaller to keep it in sight, until it would be too small to read.
-                    readonly property real full: (page.width - 8) * 9 / 16
-                    y: field.height + 8
-                    height: Math.max(Math.min(full, 150), Math.min(full, page.height - y))
+                    parent: composer.thumbnail ? thumbnailHolder : page.contentItem
+                    readonly property real full: Math.max(1, page.width - 8) * 9 / 16
+                    y: composer.thumbnail ? 0 : field.height + 8
+                    height: composer.thumbnail ? 36 : Math.max(1, Math.min(full, page.height - y))
                     width: height * 16 / 9
-                    corner: 16
-                    visible: backend.attachMap
+                    corner: composer.thumbnail ? 4 : 16
+                    visible: composer.attached
                     days: backend.days
                     login: backend.login
                     from: backend.from
@@ -285,7 +380,7 @@ Rectangle {
                         y: 8
                         width: 28
                         height: 28
-                        visible: mapCard.y + y >= page.contentY && mapCard.y + y + height <= page.contentY + page.height
+                        visible: !composer.thumbnail && mapCard.y + y >= page.contentY && mapCard.y + y + height <= page.contentY + page.height
                         text: qsTr("Remove")
                         path: "M5 5L19 19M19 5L5 19"
                         // On a picture of any color, as X does it.
@@ -294,6 +389,31 @@ Rectangle {
                         onClicked: backend.attachMap = false
                     }
                 }
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            visible: composer.attached && composer.thumbnail
+            spacing: 8
+            Item {
+                id: thumbnailHolder
+                Layout.preferredWidth: 64
+                Layout.preferredHeight: 36
+                TapHandler { onTapped: preview.open() }
+                HoverHandler { cursorShape: Qt.PointingHandCursor }
+            }
+            PillButton {
+                objectName: "previewMap"
+                text: qsTr("Preview map")
+                onClicked: preview.open()
+            }
+            Item { Layout.fillWidth: true }
+            IconButton {
+                objectName: "removeThumbnail"
+                text: qsTr("Remove")
+                path: "M5 5L19 19M19 5L5 19"
+                onClicked: backend.attachMap = false
             }
         }
 
@@ -313,13 +433,14 @@ Rectangle {
                 text: qsTr("Map picture")
                 hint: qsTr("Copy the map when posting, ready to paste into X")
                 path: "M5 3.5H19A1.5 1.5 0 0 1 20.5 5V19A1.5 1.5 0 0 1 19 20.5H5A1.5 1.5 0 0 1 3.5 19V5A1.5 1.5 0 0 1 5 3.5ZM3.5 16L8.5 11L17.5 20M14 16.5L16.5 14L20.5 18M15.5 8.5H15.6"
-                on: backend.attachMap
+                on: composer.attached
+                enabled: backend.calendarReady
                 onClicked: backend.attachMap = !backend.attachMap
             }
             IconButton {
                 objectName: "linkButton"
                 text: qsTr("Link")
-                hint: qsTr("End drafts with a link to the repository")
+                hint: qsTr("Include a repository link in the next draft")
                 path: "M10 13A5 5 0 0 0 17.54 13.54L20.54 10.54A5 5 0 0 0 13.47 3.47L11.75 5.18M14 11A5 5 0 0 0 6.46 10.46L3.46 13.46A5 5 0 0 0 10.53 20.53L12.24 18.82"
                 on: backend.includeLink
                 onClicked: backend.includeLink = !backend.includeLink
@@ -332,6 +453,17 @@ Rectangle {
                 onClicked: { backend.copyDraft(); composer.copied() }
             }
             Item { Layout.fillWidth: true }
+
+            Label {
+                visible: composer.attached && !composer.empty && composer.width >= 510
+                text: qsTr("Paste map in X with Ctrl+V")
+                font.pixelSize: theme.textSize
+                opacity: 0.9
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignRight
+                Layout.rightMargin: 8
+                elide: Text.ElideRight
+            }
 
             // How much of the post is left, as X shows it: a ring that grows a
             // number near the end, and only the number once well past it.
@@ -371,8 +503,8 @@ Rectangle {
                     objectName: "left"
                     anchors.centerIn: parent
                     visible: ring.near
-                    text: composer.remaining.toLocaleString(Qt.locale(), 'f', 0)
-                    font.pixelSize: 12
+                    text: translator.language && composer.remaining.toLocaleString(Qt.locale(), 'f', 0)
+                    font.pixelSize: theme.textSize
                     color: composer.remaining < 0 ? theme.colors.red : theme.foreground
                 }
             }
@@ -386,11 +518,124 @@ Rectangle {
             }
             PillButton {
                 objectName: "postButton"
-                text: qsTr("Post on X")
+                text: qsTr("Open in X")
                 filled: true
-                enabled: !composer.empty
-                hint: qsTr("Opens the post in X, where you send it")
+                enabled: backend.canOpen
+                hint: composer.attached ? qsTr("Paste map in X with Ctrl+V") : qsTr("Opens the post in X, where you send it")
                 onClicked: composer.post()
+            }
+        }
+    }
+
+    Popup {
+        id: preview
+        objectName: "mapPreview"
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(800, (Overlay.overlay ? Overlay.overlay.width : 720) - 64, ((Overlay.overlay ? Overlay.overlay.height : 600) - 100) * 16 / 9)
+        height: width * 9 / 16
+        padding: 0
+        modal: true
+        focus: true
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle { color: theme.background; border.color: theme.foreground }
+        contentItem: MapCard {
+            days: mapCard.days
+            login: mapCard.login
+            from: mapCard.from
+            to: mapCard.to
+            heat: mapCard.heat
+            background: mapCard.background
+            foreground: mapCard.foreground
+            IconButton {
+                anchors.top: parent.top
+                anchors.right: parent.right
+                anchors.margins: 12
+                text: qsTr("Close")
+                path: "M5 5L19 19M19 5L5 19"
+                onClicked: preview.close()
+            }
+        }
+    }
+
+    Popup {
+        id: review
+        objectName: "confirmPrivate"
+        property bool lateReply: false
+        property string provider
+        property var titles: []
+        onClosed: { titles = []; titleList.positionViewAtBeginning() }
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(520, (Overlay.overlay ? Overlay.overlay.width : 720) - 48)
+        // Size from the request, independent of the list's changing viewport.
+        height: Math.min((Overlay.overlay ? Overlay.overlay.height : 600) - 48, 480,
+                         110 + 5 * theme.textSize + (lateReply ? 4 : Math.max(2, titles.length)) * (theme.textSize + 12))
+        padding: 20
+        modal: true
+        focus: true
+        Overlay.modal: Rectangle { color: "#99000000" }
+        background: Rectangle { color: theme.background; border.color: theme.colors.selection; radius: theme.radius }
+        Connections {
+            target: backend
+            function onAlternativeChanged() {
+                if (review.lateReply && !backend.alternative)
+                    review.close()
+            }
+        }
+        Connections {
+            target: backend.activity
+            function onChanged() { if (review.visible) review.close() }
+        }
+        contentItem: ColumnLayout {
+            spacing: 12
+            LayoutMirroring.enabled: Qt.application.layoutDirection === Qt.RightToLeft
+            LayoutMirroring.childrenInherit: true
+            Label {
+                text: review.lateReply ? qsTr("Review reply") : qsTr("Send private work to %1?").arg(review.provider)
+                font.pixelSize: theme.textSize + 5
+                font.bold: true
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            Label {
+                text: review.lateReply ? qsTr("You edited the draft while waiting. Use this reply to replace it?")
+                    : qsTr("Your selection includes private work. Only the titles below will be sent.")
+                font.pixelSize: theme.textSize + 1
+                Layout.fillWidth: true
+                wrapMode: Text.Wrap
+            }
+            ListView {
+                id: titleList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                model: review.titles
+                spacing: 10
+                ScrollBar.vertical: ScrollBar {}
+                delegate: Label {
+                    required property string modelData
+                    text: modelData
+                    textFormat: Text.PlainText
+                    width: ListView.view.width - 16
+                    wrapMode: Text.Wrap
+                    font.pixelSize: theme.textSize + 1
+                }
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                PillButton { text: qsTr("Cancel"); onClicked: review.close() }
+                PillButton {
+                    objectName: "confirmSend"
+                    text: review.lateReply ? qsTr("Use reply") : qsTr("Send titles")
+                    filled: true
+                    enabled: review.lateReply ? backend.alternative !== "" : composer.canAsk
+                    onClicked: {
+                        review.close()
+                        if (review.lateReply)
+                            backend.useAlternative()
+                        else
+                            composer.requestDraft(review.provider)
+                    }
+                }
             }
         }
     }

@@ -31,6 +31,8 @@ MapCard::MapCard(QQuickItem *parent) : QQuickPaintedItem(parent) {
 void MapCard::registerType() { qmlRegisterType<MapCard>("Gitweet", 1, 0, "MapCard"); }
 
 void MapCard::paint(QPainter *painter) {
+    if (width() <= 0 || height() <= 0)
+        return;
     painter->scale(width() / Width, height() / Height);
     draw(painter);
     if (m_corner <= 0)
@@ -43,14 +45,22 @@ void MapCard::paint(QPainter *painter) {
     painter->fillPath(outside, Qt::black);
 }
 
+bool MapCard::validSelection() const {
+    if (m_from < 0 || m_to < m_from || m_to >= m_days.size())
+        return false;
+    const QDate first = m_days[m_from].toMap()["date"].toDate();
+    const QDate last = m_days[m_to].toMap()["date"].toDate();
+    return first.isValid() && last.isValid() && first <= last && m_days.last().toMap()["week"].toInt() >= 0;
+}
+
 void MapCard::draw(QPainter *painter) const {
     painter->setRenderHints(QPainter::Antialiasing | QPainter::TextAntialiasing);
     painter->fillRect(0, 0, Width, Height, m_background);
-    if (m_days.isEmpty() || m_from < 0 || m_to >= m_days.size())
+    if (!validSelection())
         return;
 
     constexpr int margin = 70;
-    const QColor quiet = mix(m_foreground, m_background, 0.35);
+    const QColor quiet = mix(m_foreground, m_background, 0.16);
     // A picture others see speaks English, like the post it goes with.
     const QLocale english(QLocale::English, QLocale::UnitedStates);
     int sum = 0;
@@ -80,8 +90,9 @@ void MapCard::draw(QPainter *painter) const {
     constexpr int half = 26;
     const int all = m_days.last().toMap()["week"].toInt() + 1;
     const int firstChosen = m_days[m_from].toMap()["week"].toInt(), lastChosen = m_days[m_to].toMap()["week"].toInt();
-    const int weeks = lastChosen - firstChosen < half ? std::min(half, all) : all;
-    const int firstWeek = firstChosen >= all - weeks ? all - weeks : std::max(0, lastChosen - weeks + 1);
+    // Keep the grid inside its allotted height even for a partial calendar.
+    const int weeks = lastChosen - firstChosen < half ? half : all;
+    const int firstWeek = std::max(0, firstChosen >= all - weeks ? all - weeks : lastChosen - weeks + 1);
     const double pitch = double(Width - 2 * margin) / weeks, cell = pitch * 0.8, corner = cell * 0.15;
     const double top = 278 + (290 - 7 * pitch) / 2;
     painter->setPen(Qt::NoPen);
@@ -114,15 +125,26 @@ void MapCard::draw(QPainter *painter) const {
 }
 
 QImage MapCard::image() const {
+    if (!validSelection())
+        return {};
     QImage image(Width, Height, QImage::Format_RGB32);
     QPainter painter(&image);
     draw(&painter);
     return image;
 }
 
-void MapCard::copy() const { QGuiApplication::clipboard()->setImage(image()); }
+bool MapCard::copy() const {
+    const QImage picture = image();
+    if (picture.isNull())
+        return false;
+    QGuiApplication::clipboard()->setImage(picture);
+    return true;
+}
 
 QString MapCard::save(const QString &directory) const {
+    const QImage picture = image();
+    if (picture.isNull())
+        return {};
     const QString folder = directory.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) : directory;
     if (!QDir().mkpath(folder))
         return {};
@@ -132,5 +154,5 @@ QString MapCard::save(const QString &directory) const {
         path = base + '-' + QString::number(n) + ".png";
     QSaveFile file(path);
     file.setDirectWriteFallback(false);
-    return file.open(QIODevice::WriteOnly) && image().save(&file, "PNG") && file.commit() ? path : QString();
+    return file.open(QIODevice::WriteOnly) && picture.save(&file, "PNG") && file.commit() ? path : QString();
 }

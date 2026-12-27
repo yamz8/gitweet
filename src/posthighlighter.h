@@ -16,6 +16,8 @@ public:
     explicit PostHighlighter(QObject *parent = nullptr);
     QQuickTextDocument *target() const { return m_target; }
     void setTarget(QQuickTextDocument *target);
+    Q_INVOKABLE void replaceText(const QString &text);
+    Q_INVOKABLE void clearUndoHistory();
 
     static void registerType();
 

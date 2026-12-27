@@ -1,6 +1,7 @@
 #include "posthighlighter.h"
 
 #include <QRegularExpression>
+#include <QTextCursor>
 #include <qqml.h>
 
 #include <algorithm>
@@ -19,6 +20,23 @@ void PostHighlighter::setTarget(QQuickTextDocument *target) {
     m_target = target;
     setDocument(target ? target->textDocument() : nullptr);
     emit changed();
+}
+
+void PostHighlighter::replaceText(const QString &text) {
+    if (!document())
+        return;
+    // Undo should restore the previous draft in one step, and autosave
+    // should never see an empty document between the two drafts.
+    QTextCursor cursor(document());
+    cursor.beginEditBlock();
+    cursor.select(QTextCursor::Document);
+    cursor.insertText(text);
+    cursor.endEditBlock();
+}
+
+void PostHighlighter::clearUndoHistory() {
+    if (document())
+        document()->clearUndoRedoStacks();
 }
 
 void PostHighlighter::highlightBlock(const QString &text) {

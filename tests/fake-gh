@@ -59,6 +59,7 @@ elif any(a.startswith("from=") for a in args):
     pulls = [{"pullRequest": {"title": "Show sunrise and sunset on the dial", "merged": True, "createdAt": at(2, 12),
                               "url": "https://github.com/ada-example/lantern/pull/7", "repository": repo("lantern")}}]
     print(json.dumps({"data": {"viewer": {
+        "login": "ada-example",
         "contributionsCollection": {
             "pullRequestContributions": {"nodes": pulls if old else []},
             "issueContributions": {"nodes": []},

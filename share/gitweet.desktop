@@ -2,6 +2,8 @@
 Type=Application
 Name=Gitweet
 Comment=See what you did on GitHub and write the post about it
+Comment[ar]=استعراض نشاطك على GitHub وكتابة منشور عنه
+Comment[he]=סקירת הפעילות שלך ב־GitHub וכתיבת פוסט עליה
 Comment[da]=Se hvad du har lavet på GitHub, og skriv opslaget om det
 Exec=gitweet
 Icon=gitweet

@@ -8,6 +8,7 @@
 #include <QJsonObject>
 #include <QRegularExpression>
 #include <QStandardPaths>
+#include <algorithm>
 #include <cmath>
 
 namespace {
@@ -46,6 +47,7 @@ double luminance(const QColor &c) {
 Theme::Theme(const QString &directory, QObject *parent, const QString &hyprctl, const QString &hyprlandEvents)
     : QObject(parent),
       m_directory(directory.isEmpty() ? QDir::homePath() + "/.local/state/omarchy/current" : directory) {
+    m_shellConfig = directory.isEmpty() ? QDir::homePath() + "/.config/omarchy/shell.toml" : directory + "/shell.toml";
     m_debounce.setSingleShot(true);
     m_debounce.setInterval(80);
     connect(&m_watcher, &QFileSystemWatcher::directoryChanged, this, [this] { m_debounce.start(); });
@@ -186,6 +188,25 @@ QColor Theme::accentForeground() const {
     return luminance(accent()) > .179 ? QColor("black") : QColor("white");
 }
 
+static int baseSize(const QString &path, int fallback) {
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly))
+        return fallback;
+    bool font = false;
+    static const QRegularExpression setting("^base-size\\s*=\\s*([0-9]+)$");
+    while (!file.atEnd()) {
+        const QString line = QString::fromUtf8(file.readLine()).section('#', 0, 0).trimmed();
+        if (line.startsWith('['))
+            font = line == "[font]";
+        else if (font) {
+            const auto match = setting.match(line);
+            if (match.hasMatch())
+                return std::clamp(match.captured(1).toInt(), 10, 24);
+        }
+    }
+    return fallback;
+}
+
 void Theme::reload() {
     const auto paths = m_watcher.files() + m_watcher.directories();
     if (!paths.isEmpty())
@@ -199,6 +220,11 @@ void Theme::reload() {
         ancestor = QFileInfo(ancestor).absolutePath();
     QStringList candidates{ancestor, QFileInfo(ancestor).absolutePath(), m_directory,
                            m_directory + "/theme", m_directory + "/theme/colors.toml"};
+    const QString themeConfig = m_directory + "/theme/shell.toml";
+    QString configParent = QFileInfo(m_shellConfig).absolutePath();
+    while (!QFileInfo::exists(configParent) && configParent != "/")
+        configParent = QFileInfo(configParent).absolutePath();
+    candidates << themeConfig << configParent << m_shellConfig;
     candidates.removeDuplicates();
     for (const auto &path : candidates)
         if (QFileInfo::exists(path))
@@ -206,7 +232,9 @@ void Theme::reload() {
 
     const Palette palette = readThemeColors(m_directory + "/theme/colors.toml");
     const bool light = palette.colors.isEmpty() ? false : palette.light;
-    if (palette.colors != m_colors || light != m_light) {
+    const int size = baseSize(m_shellConfig, baseSize(themeConfig, 12));
+    if (palette.colors != m_colors || light != m_light || size != m_textSize) {
+        m_textSize = size;
         m_colors = palette.colors;
         m_light = light;
         emit changed();

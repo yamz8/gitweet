@@ -11,7 +11,14 @@ AbstractButton {
     property color tint: on ? theme.accent : Qt.alpha(theme.foreground, 0.55)
     property color fill: hovered ? Qt.alpha(tint, 0.14) : "transparent"
 
-    focusPolicy: Qt.NoFocus
+    focusPolicy: Qt.StrongFocus
+    Keys.onShortcutOverride: event => {
+        if (visualFocus && event.key === Qt.Key_Space)
+            event.accepted = true
+    }
+    // A disabled Ctrl+Enter shortcut must not activate the last clicked button.
+    Keys.onReturnPressed: event => { if (!event.modifiers) click() }
+    Keys.onEnterPressed: event => { if (!(event.modifiers & ~Qt.KeypadModifier)) click() }
     implicitWidth: 34
     implicitHeight: 34
     opacity: enabled ? 1 : 0.4
@@ -21,7 +28,12 @@ AbstractButton {
     ToolTip.text: hint || text
     HoverHandler { cursorShape: Qt.PointingHandCursor }
 
-    background: Rectangle { radius: width / 2; color: button.fill }
+    background: Rectangle {
+        radius: width / 2
+        color: button.fill
+        border.width: button.visualFocus ? 2 : 0
+        border.color: theme.foreground
+    }
     contentItem: Item {
         Shape {
             anchors.centerIn: parent

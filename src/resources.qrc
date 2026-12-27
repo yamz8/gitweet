@@ -11,6 +11,8 @@
         <file alias="PillButton.qml">PillButton.qml</file>
         <file alias="ToggleChip.qml">ToggleChip.qml</file>
         <file alias="gitweet.svg">../share/gitweet.svg</file>
+        <file alias="i18n/ar.json">i18n/ar.json</file>
+        <file alias="i18n/he.json">i18n/he.json</file>
         <file alias="i18n/en.json">i18n/en.json</file>
         <file alias="i18n/da.json">i18n/da.json</file>
     </qresource>
